@@ -20,12 +20,10 @@ import (
 	"unsafe"
 
 	"golang.org/x/arch/arm64/arm64asm"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/safecopy"
-	"gvisor.dev/gvisor/pkg/seccomp"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/hostmm"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -47,6 +45,9 @@ type Platform struct {
 
 // New creates the platform.
 func New(opts platform.Options) (*Platform, error) {
+	if hostarch.PageSize != mm.PageSize {
+		return nil, fmt.Errorf("nyanjit: guest page size %d does not match Sentry page size %d", mm.PageSize, hostarch.PageSize)
+	}
 	// The guest window is a 39-bit address space; lay out processes for it.
 	arch.ConfigureAddressSpace(uintptr(mm.WindowSize))
 	mbCh := hostmm.Probe(false)
@@ -92,21 +93,6 @@ func (p *Platform) NewAddressSpace(platform.AddressSpaceOptions) (platform.Addre
 func (p *Platform) NewContext(pkgcontext.Context) platform.Context {
 	c := &context{p: p}
 	return c
-}
-
-// SeccompInfo implements platform.Platform. Translated code runs in the
-// Sentry, so the platform needs to map guest windows, permission tables and
-// executable code.
-func (*Platform) SeccompInfo() platform.SeccompInfo {
-	return platform.StaticSeccompInfo{
-		PlatformName: "nyanjit",
-		Filters: seccomp.MakeSyscallRules(map[uintptr]seccomp.SyscallRule{
-			unix.SYS_MMAP:     seccomp.MatchAll{},
-			unix.SYS_MPROTECT: seccomp.MatchAll{},
-			unix.SYS_MUNMAP:   seccomp.MatchAll{},
-			unix.SYS_MADVISE:  seccomp.MatchAll{},
-		}),
-	}
 }
 
 type addressSpace struct {

@@ -18,8 +18,7 @@ import (
 )
 
 const (
-	PageShift = 12
-	PageSize  = 1 << PageShift
+	PageSize = 1 << PageShift
 	// WindowBits sizes the guest address space: 512 GiB, Linux's arm64
 	// 39-bit VA configuration (the platform tells gVisor so).
 	WindowBits = 39
@@ -86,13 +85,11 @@ func New() (*Space, error) {
 		return &Space{region: r.region, perm: r.perm}, nil
 	}
 	reservations.Unlock()
-	region, err := unix.Mmap(-1, 0, int(WindowSize+guardSize), unix.PROT_NONE,
-		unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_NORESERVE)
+	region, err := unix.Mmap(-1, 0, int(WindowSize+guardSize), unix.PROT_NONE, anonymousFlags)
 	if err != nil {
 		return nil, fmt.Errorf("mm: reserve window: %w", err)
 	}
-	perm, err := unix.Mmap(-1, 0, int(WindowSize>>PageShift), unix.PROT_READ|unix.PROT_WRITE,
-		unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_NORESERVE)
+	perm, err := unix.Mmap(-1, 0, int(WindowSize>>PageShift), unix.PROT_READ|unix.PROT_WRITE, anonymousFlags)
 	if err != nil {
 		unix.Munmap(region)
 		return nil, fmt.Errorf("mm: reserve permission table: %w", err)
@@ -149,13 +146,11 @@ func recycle(r reservation) bool {
 	if full {
 		return false
 	}
-	base := uintptr(unsafe.Pointer(&r.region[0]))
-	if _, _, errno := unix.Syscall6(unix.SYS_MMAP, base, uintptr(len(r.region)), unix.PROT_NONE,
-		unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_FIXED|unix.MAP_NORESERVE, ^uintptr(0), 0); errno != 0 {
+	if err := reserveAt(unsafe.Pointer(&r.region[0]), uintptr(len(r.region))); err != nil {
 		return false
 	}
 	if r.dirty == nil {
-		if unix.Madvise(r.perm, unix.MADV_DONTNEED) != nil {
+		if !zeroPermPages(r.perm) {
 			return false
 		}
 	} else {
@@ -208,10 +203,9 @@ func (s *Space) setPerm(start, end uint64, prot int) {
 	p := permOf(prot)
 	lo, hi := start>>PageShift, end>>PageShift
 	if p == 0 && hi-lo >= 2*PageSize {
-		// Clearing a large range: release whole table pages (they read
-		// back as zero) instead of writing every byte.
+		// Clear whole permission-table pages in bulk.
 		alo, ahi := (lo+PageSize-1)&^(PageSize-1), hi&^(PageSize-1)
-		if err := unix.Madvise(s.perm[alo:ahi], unix.MADV_DONTNEED); err == nil {
+		if zeroPermPages(s.perm[alo:ahi]) {
 			clear(s.perm[lo:alo])
 			clear(s.perm[ahi:hi])
 			return
@@ -227,8 +221,8 @@ func (s *Space) setPerm(start, end uint64, prot int) {
 }
 
 // noteDirty records that permission-table entries [lo, hi) may be nonzero,
-// so that recycling the table clears just them instead of releasing all
-// 128 MiB of it with a system call. Too many ranges fall back to that.
+// so that recycling clears just those entries. Too many ranges fall back
+// to clearing the whole table.
 func (s *Space) noteDirty(lo, hi uint64) {
 	if s.dirtyAll {
 		return
@@ -257,14 +251,9 @@ func (s *Space) MapFD(start, length uint64, prot, fd int, off uint64, populate b
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	flags := unix.MAP_SHARED | unix.MAP_FIXED
-	if populate {
-		flags |= unix.MAP_POPULATE
-	}
-	_, _, errno := unix.Syscall6(unix.SYS_MMAP, s.Base()+uintptr(start), uintptr(length), uintptr(hostProt(prot)),
-		uintptr(flags), uintptr(fd), uintptr(off))
-	if errno != 0 {
-		return errno
+	flags := unix.MAP_SHARED | unix.MAP_FIXED | populateFlags(populate)
+	if _, err := unix.MmapPtr(fd, int64(off), s.Host(start), uintptr(length), hostProt(prot), flags); err != nil {
+		return err
 	}
 	s.setPerm(start, start+length, prot)
 	if s.CodeChanged != nil {
@@ -281,13 +270,16 @@ func (s *Space) Unmap(start, length uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setPerm(start, start+length, 0)
-	_, _, errno := unix.Syscall6(unix.SYS_MMAP, s.Base()+uintptr(start), uintptr(length), unix.PROT_NONE,
-		unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_FIXED|unix.MAP_NORESERVE, ^uintptr(0), 0)
-	if errno != 0 {
-		return errno
+	if err := reserveAt(s.Host(start), uintptr(length)); err != nil {
+		return err
 	}
 	if s.CodeChanged != nil {
 		s.CodeChanged(start, start+length)
 	}
 	return nil
+}
+
+func reserveAt(addr unsafe.Pointer, length uintptr) error {
+	_, err := unix.MmapPtr(-1, 0, addr, length, unix.PROT_NONE, anonymousFlags|unix.MAP_FIXED)
+	return err
 }

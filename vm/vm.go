@@ -43,6 +43,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 
+	"github.com/nyanjit/nyanvm/internal/hostterm"
 	"github.com/nyanjit/nyanvm/platform/nyanjit"
 )
 
@@ -209,8 +210,7 @@ func (v *VM) Run(p Process) (linux.WaitStatus, error) {
 	// A terminal on stdin becomes the guest's console and the controlling
 	// terminal of its session, as runsc does for a terminal: otherwise the
 	// guest sees no tty (isatty fails), and shells and REPLs do not prompt.
-	_, termErr := unix.IoctlGetTermios(stdio[0].FD(), unix.TCGETS)
-	ttyFile, err := fdimport.Import(ctx, fdTable, stdio, fdimport.ImportOptions{Console: termErr == nil})
+	ttyFile, err := fdimport.Import(ctx, fdTable, stdio, fdimport.ImportOptions{Console: hostterm.IsTerminal(stdio[0].FD())})
 	if err != nil {
 		return 0, fmt.Errorf("vm: stdio: %w", err)
 	}

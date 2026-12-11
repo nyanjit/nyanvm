@@ -14,7 +14,7 @@ Type "help", "copyright", "credits" or "license" for more information.
 
 ## Requirements
 
-- A linux/arm64 host. Guests are linux/arm64.
+- A linux/arm64 host, or an Apple Silicon Mac for the experimental darwin/arm64 build. Guests are linux/arm64.
 - Go 1.27.4.
 - A checkout of nyanjit next to this one (`../nyanjit`): `go.mod` replaces `github.com/nyanjit/nyanjit` and its `backend` module with it.
 - For the end-to-end tests: gcc, and a static busybox at `/usr/bin/busybox` for the shell tests.
@@ -24,6 +24,8 @@ Type "help", "copyright", "credits" or "license" for more information.
 ```sh
 go build ./cmd/nyanvm
 ```
+
+For a native Apple Silicon executable, run `./scripts/build-darwin.sh`. It cross-builds `bin/nyanvm-darwin-arm64` on Linux or macOS with Go and `patch`. The build applies the Darwin host changes to a temporary copy of the pinned Sentry module. See [Darwin build notes](./darwin/README.md).
 
 ## Running
 
@@ -125,7 +127,7 @@ The differential tests in `bt` run random instruction encodings and states nativ
 
 ## Status and limits
 
-- linux/arm64 guests on linux/arm64 hosts only.
+- linux/arm64 guests. Native darwin/arm64 support is experimental and currently cross-build verified.
 - The whole image is copied into memory at boot.
 - No volumes, bind mounts or published ports; networking is loopback-only.
 - Some NEON instructions (table lookups, shift-and-insert, long multiplies) are emulated one at a time, which makes code that relies on them, such as OpenSSL's NEON crypto, slow.

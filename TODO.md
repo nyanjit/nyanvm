@@ -4,7 +4,7 @@ Open follow-ups, in dated sections. Check items off when done; do not rewrite ch
 
 ## Host portability (2026-12-11)
 
-- [ ] **Run natively on Apple Silicon macOS.** The pinned stock Sentry requires Linux host APIs. A native port needs Darwin support in the Sentry, plus a guest mapping strategy for 16 KiB host pages and Darwin fault handling. See the native Darwin feasibility entry in the journal.
+- [ ] **Verify native execution on Apple Silicon macOS.** The Darwin Sentry patch and NyanVM host adapters cross-build. Run the mapping and fault tests, guest fork and exit, piped stdio, a terminal session, and both execution modes with a linux/arm64 image on macOS.
 
 ## Real-world images (2026-12-11)
 

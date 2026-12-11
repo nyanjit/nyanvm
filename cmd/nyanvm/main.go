@@ -16,10 +16,9 @@ import (
 	"runtime/pprof"
 	"strings"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/nyanjit/nyanvm/bt"
 	"github.com/nyanjit/nyanvm/image"
+	"github.com/nyanjit/nyanvm/internal/hostterm"
 	"github.com/nyanjit/nyanvm/vm"
 )
 
@@ -81,7 +80,7 @@ func main() {
 		defer rootfs.Close()
 		proc.RootTar = rootfs
 	}
-	if _, err := unix.IoctlGetTermios(0, unix.TCGETS); err == nil && os.Getenv("TERM") != "" {
+	if hostterm.IsTerminal(0) && os.Getenv("TERM") != "" {
 		proc.Env = setEnv(proc.Env, "TERM="+os.Getenv("TERM"))
 	}
 	for _, kv := range extraEnv {

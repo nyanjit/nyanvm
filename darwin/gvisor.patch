@@ -1,0 +1,3015 @@
+--- a/pkg/aio/aio.go
++++ b/pkg/aio/aio.go
+@@ -18,8 +18,6 @@
+ package aio
+ 
+ import (
+-	"fmt"
+-
+ 	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/gomaxprocs"
+ 	"gvisor.dev/gvisor/pkg/sync"
+@@ -147,20 +145,7 @@
+ 		case <-q.shutdown:
+ 			return
+ 		case r := <-q.requests:
+-			var sysno uintptr
+-			switch r.Op {
+-			case OpRead:
+-				sysno = unix.SYS_PREAD64
+-			case OpWrite:
+-				sysno = unix.SYS_PWRITE64
+-			case OpReadv:
+-				sysno = unix.SYS_PREADV2
+-			case OpWritev:
+-				sysno = unix.SYS_PWRITEV2
+-			default:
+-				panic(fmt.Sprintf("unknown op %v", r.Op))
+-			}
+-			n, _, e := unix.Syscall6(sysno, uintptr(r.FD), uintptr(r.Buf), uintptr(r.Len), uintptr(r.Off), 0 /* pos_h */, 0 /* flags/unused */)
++			n, e := issue(r)
+ 			c := Completion{
+ 				ID:     r.ID,
+ 				Result: int64(n),
+--- /dev/null
++++ b/pkg/aio/aio_darwin.go
+@@ -0,0 +1,5 @@
++package aio
++
++import "golang.org/x/sys/unix"
++
++func NewLinuxQueue(int) (Queue, error) { return nil, unix.ENOSYS }
+--- /dev/null
++++ b/pkg/aio/issue_darwin.go
+@@ -0,0 +1,17 @@
++package aio
++
++import "golang.org/x/sys/unix"
++
++func issue(r Request) (uintptr, unix.Errno) {
++	var sysno uintptr
++	switch r.Op {
++	case OpRead:
++		sysno = unix.SYS_PREAD
++	case OpWrite:
++		sysno = unix.SYS_PWRITE
++	default:
++		return 0, unix.ENOSYS
++	}
++	n, _, errno := unix.Syscall6(sysno, uintptr(r.FD), uintptr(r.Buf), uintptr(r.Len), uintptr(r.Off), 0, 0)
++	return n, errno
++}
+--- /dev/null
++++ b/pkg/aio/issue_linux.go
+@@ -0,0 +1,25 @@
++package aio
++
++import (
++	"fmt"
++
++	"golang.org/x/sys/unix"
++)
++
++func issue(r Request) (uintptr, unix.Errno) {
++	var sysno uintptr
++	switch r.Op {
++	case OpRead:
++		sysno = unix.SYS_PREAD64
++	case OpWrite:
++		sysno = unix.SYS_PWRITE64
++	case OpReadv:
++		sysno = unix.SYS_PREADV2
++	case OpWritev:
++		sysno = unix.SYS_PWRITEV2
++	default:
++		panic(fmt.Sprintf("unknown op %v", r.Op))
++	}
++	n, _, e := unix.Syscall6(sysno, uintptr(r.FD), uintptr(r.Buf), uintptr(r.Len), uintptr(r.Off), 0 /* pos_h */, 0 /* flags/unused */)
++	return n, e
++}
+--- /dev/null
++++ b/pkg/cpuid/hwcap_darwin_arm64.go
+@@ -0,0 +1,10 @@
++package cpuid
++
++import "golang.org/x/sys/unix"
++
++func initARM64HWCap() {
++	hostFeatureSet.hwCap.hwCap1 = HWCAP_FP | HWCAP_ASIMD
++	if enabled, err := unix.SysctlUint32("hw.optional.armv8_1_atomics"); err == nil && enabled != 0 {
++		hostFeatureSet.hwCap.hwCap1 |= HWCAP_ATOMICS
++	}
++}
+--- /dev/null
++++ b/pkg/cpuid/hwcap_linux_arm64.go
+@@ -0,0 +1,3 @@
++package cpuid
++
++func initARM64HWCap() { initHWCap() }
+--- a/pkg/cpuid/native_arm64.go
++++ b/pkg/cpuid/native_arm64.go
+@@ -161,5 +161,5 @@
+ // archInitialize initializes hostFeatureSet.
+ func archInitialize() {
+ 	initCPUInfo()
+-	initHWCap()
++	initARM64HWCap()
+ }
+--- /dev/null
++++ b/pkg/eventfd/create_darwin.go
+@@ -0,0 +1,5 @@
++package eventfd
++
++import "golang.org/x/sys/unix"
++
++func createEventFD() (uintptr, unix.Errno) { return 0, unix.ENOSYS }
+--- /dev/null
++++ b/pkg/eventfd/create_linux.go
+@@ -0,0 +1,8 @@
++package eventfd
++
++import "golang.org/x/sys/unix"
++
++func createEventFD() (uintptr, unix.Errno) {
++	fd, _, err := unix.RawSyscall(unix.SYS_EVENTFD2, 0, 0, 0)
++	return fd, err
++}
+--- a/pkg/eventfd/eventfd.go
++++ b/pkg/eventfd/eventfd.go
+@@ -36,7 +36,7 @@
+ 
+ // Create returns an initialized eventfd.
+ func Create() (Eventfd, error) {
+-	fd, _, err := unix.RawSyscall(unix.SYS_EVENTFD2, 0, 0, 0)
++	fd, err := createEventFD()
+ 	if err != 0 {
+ 		return Eventfd{}, fmt.Errorf("failed to create eventfd: %v", error(err))
+ 	}
+--- a/pkg/fd/fd.go
++++ b/pkg/fd/fd.go
+@@ -211,7 +211,7 @@
+ 
+ // Open is equivalent to open(2).
+ func Open(path string, openmode int, perm uint32) (*FD, error) {
+-	f, err := unix.Open(path, openmode|unix.O_LARGEFILE, perm)
++	f, err := unix.Open(path, openmode|oLargeFile, perm)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+--- /dev/null
++++ b/pkg/fd/flags_darwin.go
+@@ -0,0 +1,3 @@
++package fd
++
++const oLargeFile = 0
+--- /dev/null
++++ b/pkg/fd/flags_linux.go
+@@ -0,0 +1,5 @@
++package fd
++
++import "golang.org/x/sys/unix"
++
++const oLargeFile = unix.O_LARGEFILE
+--- a/pkg/fdchannel/fdchannel_unsafe.go
++++ b/pkg/fdchannel/fdchannel_unsafe.go
+@@ -33,7 +33,7 @@
+ // representing connected sockets that may be passed to separate calls to
+ // NewEndpoint to create connected Endpoints.
+ func NewConnectedSockets() ([2]int, error) {
+-	return unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
++	return newConnectedSockets()
+ }
+ 
+ // Endpoint sends file descriptors to, and receives them from, another
+--- /dev/null
++++ b/pkg/fdchannel/socketpair_darwin.go
+@@ -0,0 +1,8 @@
++package fdchannel
++
++import "golang.org/x/sys/unix"
++
++func newConnectedSockets() ([2]int, error) {
++	// The protocol sends empty SOCK_SEQPACKET control messages.
++	return [2]int{}, unix.ENOSYS
++}
+--- /dev/null
++++ b/pkg/fdchannel/socketpair_linux.go
+@@ -0,0 +1,7 @@
++package fdchannel
++
++import "golang.org/x/sys/unix"
++
++func newConnectedSockets() ([2]int, error) {
++	return unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
++}
+--- /dev/null
++++ b/pkg/fdnotifier/fdnotifier_darwin.go
+@@ -0,0 +1,161 @@
++package fdnotifier
++
++import (
++	"sync"
++
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/waiter"
++)
++
++type registration struct {
++	queue       *waiter.Queue
++	read, write bool
++}
++
++var notifier struct {
++	mu    sync.Mutex
++	pause sync.Mutex
++	kq    int
++	fds   map[int32]*registration
++}
++
++func AddFD(fd int32, queue *waiter.Queue) error {
++	notifier.mu.Lock()
++	defer notifier.mu.Unlock()
++	if notifier.fds == nil {
++		kq, err := unix.Kqueue()
++		if err != nil {
++			return err
++		}
++		unix.CloseOnExec(kq)
++		notifier.kq = kq
++		notifier.fds = make(map[int32]*registration)
++		go notify(kq)
++	}
++	if notifier.fds[fd] != nil {
++		return unix.EEXIST
++	}
++	r := &registration{queue: queue}
++	if err := r.update(fd, queue.Events()); err != nil {
++		r.update(fd, 0)
++		return err
++	}
++	notifier.fds[fd] = r
++	return nil
++}
++
++func UpdateFD(fd int32) error {
++	notifier.mu.Lock()
++	defer notifier.mu.Unlock()
++	if r := notifier.fds[fd]; r != nil {
++		return r.update(fd, r.queue.Events())
++	}
++	return unix.ENOENT
++}
++
++func RemoveFD(fd int32) {
++	notifier.mu.Lock()
++	defer notifier.mu.Unlock()
++	if r := notifier.fds[fd]; r != nil {
++		r.update(fd, 0)
++		delete(notifier.fds, fd)
++	}
++}
++
++func HasFD(fd int32) bool {
++	notifier.mu.Lock()
++	defer notifier.mu.Unlock()
++	return notifier.fds[fd] != nil
++}
++
++func Pause()  { notifier.pause.Lock() }
++func Resume() { notifier.pause.Unlock() }
++
++func (r *registration) update(fd int32, mask waiter.EventMask) error {
++	read := mask&(waiter.ReadableEvents|waiter.EventPri|waiter.EventHUp|waiter.EventErr|waiter.EventRdHUp) != 0
++	if err := updateFilter(fd, unix.EVFILT_READ, &r.read, read); err != nil {
++		return err
++	}
++	return updateFilter(fd, unix.EVFILT_WRITE, &r.write, mask&waiter.WritableEvents != 0)
++}
++
++func updateFilter(fd int32, filter int16, registered *bool, want bool) error {
++	if *registered == want {
++		return nil
++	}
++	flags := uint16(unix.EV_DELETE)
++	if want {
++		flags = unix.EV_ADD | unix.EV_CLEAR
++	}
++	change := [1]unix.Kevent_t{{Ident: uint64(fd), Filter: filter, Flags: flags}}
++	for {
++		_, err := unix.Kevent(notifier.kq, change[:], nil, nil)
++		if err == unix.EINTR {
++			continue
++		}
++		if err != nil && (want || err != unix.ENOENT && err != unix.EBADF) {
++			return err
++		}
++		*registered = want
++		return nil
++	}
++}
++
++func notify(kq int) {
++	var events [64]unix.Kevent_t
++	for {
++		count, err := unix.Kevent(kq, nil, events[:], nil)
++		if err == unix.EINTR {
++			continue
++		}
++		if err != nil {
++			return
++		}
++		notifier.pause.Lock()
++		notifier.mu.Lock()
++		for _, event := range events[:count] {
++			fd := int32(event.Ident)
++			if r := notifier.fds[fd]; r != nil {
++				// Recheck readiness on the current FD. An event could have
++				// arrived just before the previous use of this FD was closed.
++				r.queue.Notify(NonBlockingPoll(fd, r.queue.Events()))
++			}
++		}
++		notifier.mu.Unlock()
++		notifier.pause.Unlock()
++	}
++}
++
++func NonBlockingPoll(fd int32, mask waiter.EventMask) waiter.EventMask {
++	// Darwin and Linux agree on read, priority, write, error and hangup
++	// bits. Darwin has no POLLRDHUP.
++	var events int16
++	if mask&waiter.ReadableEvents != 0 {
++		events |= unix.POLLIN
++	}
++	if mask&waiter.WritableEvents != 0 {
++		events |= unix.POLLOUT
++	}
++	if mask&waiter.EventPri != 0 {
++		events |= unix.POLLPRI
++	}
++	fds := [1]unix.PollFd{{Fd: fd, Events: events}}
++	for {
++		_, err := unix.Poll(fds[:], 0)
++		if err == unix.EINTR {
++			continue
++		}
++		if err != nil {
++			return mask
++		}
++		revents := fds[0].Revents
++		ready := waiter.EventMaskFromLinux(uint32(revents & (unix.POLLIN | unix.POLLPRI | unix.POLLOUT | unix.POLLERR | unix.POLLHUP)))
++		if revents&unix.POLLIN != 0 {
++			ready |= waiter.ReadableEvents
++		}
++		if revents&unix.POLLOUT != 0 {
++			ready |= waiter.WritableEvents
++		}
++		return ready
++	}
++}
+--- /dev/null
++++ b/pkg/flipcall/ctrl_darwin.go
+@@ -0,0 +1,14 @@
++package flipcall
++
++import "golang.org/x/sys/unix"
++
++// Flipcall uses a process-shared futex protocol. NyanVM uses the
++// in-process VFS, so Darwin has no Flipcall endpoints.
++type endpointControlImpl struct{}
++
++func (*Endpoint) ctrlInit(...EndpointOption) error { return unix.ENOSYS }
++func (*Endpoint) ctrlConnect() error               { return unix.ENOSYS }
++func (*Endpoint) ctrlWaitFirst() error             { return unix.ENOSYS }
++func (*Endpoint) ctrlRoundTrip(bool) error         { return unix.ENOSYS }
++func (*Endpoint) ctrlWakeLast() error              { return unix.ENOSYS }
++func (*Endpoint) ctrlShutdown()                    {}
+--- a/pkg/flipcall/ctrl_futex.go
++++ b/pkg/flipcall/ctrl_futex.go
+@@ -12,8 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-//go:build !false
+-// +build !false
++//go:build linux
+ 
+ package flipcall
+ 
+--- /dev/null
++++ b/pkg/fsutil/dirents_linux.go
+@@ -0,0 +1,7 @@
++package fsutil
++
++import "golang.org/x/sys/unix"
++
++func getdents(fd int, buf []byte) (int, error) {
++	return unix.Getdents(fd, buf)
++}
+--- a/pkg/fsutil/fsutil.go
++++ b/pkg/fsutil/fsutil.go
+@@ -32,7 +32,7 @@
+ 	}
+ 	var direntsBuf [8192]byte
+ 	for {
+-		n, err := unix.Getdents(dirfd, direntsBuf[:])
++		n, err := getdents(dirfd, direntsBuf[:])
+ 		if err != nil {
+ 			return err
+ 		}
+--- /dev/null
++++ b/pkg/fsutil/fsutil_darwin.go
+@@ -0,0 +1,63 @@
++package fsutil
++
++import (
++	"encoding/binary"
++	"unsafe"
++
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/abi/linux"
++)
++
++var UnixDirentMaxSize = int(unsafe.Sizeof(unix.Dirent{}))
++
++func getdents(fd int, buf []byte) (int, error) {
++	var base uintptr
++	return unix.Getdirentries(fd, buf, &base)
++}
++
++func Utimensat(dirFD int, name string, times [2]unix.Timespec, flags int) error {
++	if name == "" {
++		tv := []unix.Timeval{unix.NsecToTimeval(times[0].Nano()), unix.NsecToTimeval(times[1].Nano())}
++		return unix.Futimes(dirFD, tv)
++	}
++	if flags&^linux.AT_SYMLINK_NOFOLLOW != 0 {
++		return unix.EINVAL
++	}
++	hostFlags := 0
++	if flags&linux.AT_SYMLINK_NOFOLLOW != 0 {
++		hostFlags = unix.AT_SYMLINK_NOFOLLOW
++	}
++	return unix.UtimesNanoAt(dirFD, name, times[:], hostFlags)
++}
++
++func RenameAt2(fromFD int, from string, toFD int, to string, flags uint32) error {
++	switch flags {
++	case 0:
++		return unix.Renameat(fromFD, from, toFD, to)
++	case linux.RENAME_EXCHANGE:
++		return unix.RenameatxNp(fromFD, from, toFD, to, unix.RENAME_SWAP)
++	case linux.RENAME_NOREPLACE:
++		return unix.RenameatxNp(fromFD, from, toFD, to, unix.RENAME_EXCL)
++	default:
++		return unix.EINVAL
++	}
++}
++
++func ParseDirents(buf []byte, handle DirentHandler) {
++	var layout unix.Dirent
++	const header = int(unsafe.Offsetof(layout.Name))
++	for len(buf) >= header {
++		reclen := binary.LittleEndian.Uint16(buf[unsafe.Offsetof(layout.Reclen):])
++		namelen := int(binary.LittleEndian.Uint16(buf[unsafe.Offsetof(layout.Namlen):]))
++		if int(reclen) > len(buf) || int(reclen) < header+namelen+1 {
++			return
++		}
++		name := string(buf[header : header+namelen])
++		if name != "." && name != ".." {
++			ino := binary.LittleEndian.Uint64(buf)
++			off := int64(binary.LittleEndian.Uint64(buf[unsafe.Offsetof(layout.Seekoff):]))
++			handle(ino, off, buf[unsafe.Offsetof(layout.Type)], name, reclen)
++		}
++		buf = buf[reclen:]
++	}
++}
+--- a/pkg/fsutil/fsutil_unsafe.go
++++ b/pkg/fsutil/fsutil_unsafe.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package fsutil
+ 
+--- a/pkg/hostarch/hostarch_arm64.go
++++ b/pkg/hostarch/hostarch_arm64.go
+@@ -124,7 +124,7 @@
+ // IsSupportedPageSize returns true if gVisor supports running on hosts with
+ // the given page size.
+ func IsSupportedPageSize(size int) bool {
+-	return size == 1<<12 || size == 1<<16
++	return size == 1<<12 || size == 1<<14 || size == 1<<16
+ }
+ 
+ var (
+--- a/pkg/lisafs/client.go
++++ b/pkg/lisafs/client.go
+@@ -171,13 +171,13 @@
+ 	events := []unix.PollFd{
+ 		{
+ 			Fd:     int32(c.sockComm.FD()),
+-			Events: unix.POLLHUP | unix.POLLRDHUP,
++			Events: unix.POLLHUP | pollReadHup,
+ 		},
+ 	}
+ 
+ 	// Wait for a shutdown event.
+ 	for {
+-		n, err := unix.Ppoll(events, nil, nil)
++		n, err := unix.Poll(events, -1)
+ 		if err == unix.EINTR || err == unix.EAGAIN {
+ 			continue
+ 		}
+--- a/pkg/lisafs/connection.go
++++ b/pkg/lisafs/connection.go
+@@ -231,7 +231,7 @@
+ 			// Wrap in an EREMOTEIO error; we don't really have a better way to
+ 			// describe this kind of error. EREMOTEIO is appropriate for a generic
+ 			// failed RPC message.
+-			retM, retPayloadLen, retFDs = c.respondError(comm, unix.EREMOTEIO)
++			retM, retPayloadLen, retFDs = c.respondError(comm, remoteIOError)
+ 		}
+ 	}()
+ 
+--- a/pkg/lisafs/handlers.go
++++ b/pkg/lisafs/handlers.go
+@@ -31,7 +31,7 @@
+ 
+ const (
+ 	allowedOpenFlags     = unix.O_ACCMODE | unix.O_TRUNC
+-	setStatSupportedMask = unix.STATX_MODE | unix.STATX_UID | unix.STATX_GID | unix.STATX_SIZE | unix.STATX_ATIME | unix.STATX_MTIME
++	setStatSupportedMask = linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID | linux.STATX_SIZE | linux.STATX_ATIME | linux.STATX_MTIME
+ 	// unixDirentMaxSize is the maximum size of unix.Dirent for amd64.
+ 	unixDirentMaxSize = 280
+ )
+--- /dev/null
++++ b/pkg/lisafs/host_darwin.go
+@@ -0,0 +1,6 @@
++package lisafs
++
++import "golang.org/x/sys/unix"
++
++const pollReadHup = 0
++const remoteIOError = unix.EIO
+--- /dev/null
++++ b/pkg/lisafs/host_linux.go
+@@ -0,0 +1,6 @@
++package lisafs
++
++import "golang.org/x/sys/unix"
++
++const pollReadHup = unix.POLLRDHUP
++const remoteIOError = unix.EREMOTEIO
+--- /dev/null
++++ b/pkg/memutil/memfd_darwin.go
+@@ -0,0 +1,25 @@
++package memutil
++
++import (
++	"os"
++
++	"golang.org/x/sys/unix"
++)
++
++// CreateMemFD creates an unlinked file whose lifetime is tied to its
++// descriptors and mappings. Callers that require sealing use a separate
++// implementation on Darwin.
++func CreateMemFD(name string, flags int) (int, error) {
++	if flags != 0 {
++		return -1, unix.EINVAL
++	}
++	file, err := os.CreateTemp("", name+"-")
++	if err != nil {
++		return -1, err
++	}
++	defer file.Close()
++	if err := os.Remove(file.Name()); err != nil {
++		return -1, err
++	}
++	return unix.FcntlInt(file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
++}
+--- a/pkg/memutil/memutil_unsafe.go
++++ b/pkg/memutil/memutil_unsafe.go
+@@ -34,6 +34,5 @@
+ // UnmapSlice unmaps a mapping returned by MapSlice.
+ func UnmapSlice(slice []byte) error {
+ 	ptr := unsafe.SliceData(slice)
+-	_, _, err := unix.RawSyscall6(unix.SYS_MUNMAP, uintptr(unsafe.Pointer(ptr)), uintptr(cap(slice)), 0, 0, 0, 0)
+-	return err
++	return unix.MunmapPtr(unsafe.Pointer(ptr), uintptr(cap(slice)))
+ }
+--- a/pkg/memutil/mmap.go
++++ b/pkg/memutil/mmap.go
+@@ -15,15 +15,14 @@
+ package memutil
+ 
+ import (
++	"unsafe"
++
+ 	"golang.org/x/sys/unix"
+ )
+ 
+ // MapFile returns a memory mapping configured by the given options as per
+ // mmap(2).
+ func MapFile(addr, size, prot, flags, fd, offset uintptr) (uintptr, error) {
+-	m, _, e := unix.RawSyscall6(unix.SYS_MMAP, addr, size, prot, flags, fd, offset)
+-	if e != 0 {
+-		return 0, e
+-	}
+-	return m, nil
++	p, err := unix.MmapPtr(int(fd), int64(offset), unsafe.Pointer(addr), size, int(prot), int(flags))
++	return uintptr(p), err
+ }
+--- /dev/null
++++ b/pkg/pinring/pinring_darwin.go
+@@ -0,0 +1,10 @@
++package pinring
++
++import (
++	"os"
++
++	"golang.org/x/sys/unix"
++)
++
++func NewDisabledIOURing() (*os.File, error) { return nil, unix.ENOSYS }
++func registerFiles(int, []int32) error      { return unix.ENOSYS }
+--- a/pkg/pinring/pinring_unsafe.go
++++ b/pkg/pinring/pinring_unsafe.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package pinring
+ 
+--- /dev/null
++++ b/pkg/rawfile/iovec.go
+@@ -0,0 +1,71 @@
++// Copyright 2018 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package rawfile
++
++import (
++	"unsafe"
++
++	"golang.org/x/sys/unix"
++)
++
++// SizeofIovec is the size of a unix.Iovec in bytes.
++const SizeofIovec = unsafe.Sizeof(unix.Iovec{})
++
++// MaxIovs is UIO_MAXIOV, the maximum number of iovecs that may be passed to a
++// host system call in a single array.
++const MaxIovs = 1024
++
++// IovecFromBytes returns a unix.Iovec representing bs.
++//
++// Preconditions: len(bs) > 0.
++func IovecFromBytes(bs []byte) unix.Iovec {
++	iov := unix.Iovec{
++		Base: &bs[0],
++	}
++	iov.SetLen(len(bs))
++	return iov
++}
++
++func bytesFromIovec(iov unix.Iovec) []byte {
++	ptr := unsafe.Pointer(iov.Base)
++	return unsafe.Slice((*byte)(ptr), int(iov.Len))
++}
++
++// AppendIovecFromBytes returns append(iovs, IovecFromBytes(bs)). If len(bs) ==
++// 0, AppendIovecFromBytes returns iovs without modification. If len(iovs) >=
++// max, AppendIovecFromBytes replaces the final iovec in iovs with one that
++// also includes the contents of bs. Note that this implies that
++// AppendIovecFromBytes is only usable when the returned iovec slice is used as
++// the source of a write.
++func AppendIovecFromBytes(iovs []unix.Iovec, bs []byte, max int) []unix.Iovec {
++	if len(bs) == 0 {
++		return iovs
++	}
++	if len(iovs) < max {
++		return append(iovs, IovecFromBytes(bs))
++	}
++	iovs[len(iovs)-1] = IovecFromBytes(append(bytesFromIovec(iovs[len(iovs)-1]), bs...))
++	return iovs
++}
++
++// MMsgHdr represents the mmsg_hdr structure required by recvmmsg() on linux.
++type MMsgHdr struct {
++	Msg unix.Msghdr
++	Len uint32
++	_   [4]byte
++}
++
++// SizeofMMsgHdr is the size of a MMsgHdr in bytes.
++const SizeofMMsgHdr = unsafe.Sizeof(MMsgHdr{})
+--- /dev/null
++++ b/pkg/rawfile/rawfile_darwin.go
+@@ -0,0 +1,163 @@
++package rawfile
++
++import (
++	"net"
++	"unsafe"
++
++	"golang.org/x/sys/unix"
++)
++
++func GetMTU(name string) (uint32, error) {
++	iface, err := net.InterfaceByName(name)
++	if err != nil {
++		return 0, err
++	}
++	return uint32(iface.MTU), nil
++}
++
++func NonBlockingWrite(fd int, buf []byte) unix.Errno {
++	n, err := unix.Write(fd, buf)
++	if err != nil {
++		return err.(unix.Errno)
++	}
++	if n != len(buf) {
++		return unix.EIO
++	}
++	return 0
++}
++
++func NonBlockingWriteIovec(fd int, iovecs []unix.Iovec) unix.Errno {
++	if len(iovecs) == 0 {
++		return 0
++	}
++	n, _, err := unix.Syscall(unix.SYS_WRITEV, uintptr(fd), uintptr(unsafe.Pointer(&iovecs[0])), uintptr(len(iovecs)))
++	if err != 0 {
++		return err
++	}
++	var total uintptr
++	for _, iov := range iovecs {
++		total += uintptr(iov.Len)
++	}
++	if n != total {
++		return unix.EIO
++	}
++	return 0
++}
++
++func NonBlockingSendMMsg(fd int, msgHdrs []MMsgHdr) (int, unix.Errno) {
++	for i := range msgHdrs {
++		n, _, err := unix.Syscall(unix.SYS_SENDMSG, uintptr(fd), uintptr(unsafe.Pointer(&msgHdrs[i].Msg)), unix.MSG_DONTWAIT)
++		if err != 0 {
++			if i != 0 {
++				return i, 0
++			}
++			return 0, err
++		}
++		msgHdrs[i].Len = uint32(n)
++	}
++	return len(msgHdrs), 0
++}
++
++func BlockingRead(fd int, b []byte) (int, unix.Errno) {
++	for {
++		n, err := unix.Read(fd, b)
++		switch err {
++		case nil:
++			return n, 0
++		case unix.EINTR:
++			continue
++		case unix.EAGAIN:
++			_, err = poll(-1, fd, unix.POLLIN)
++			if err == nil {
++				continue
++			}
++		}
++		return 0, err.(unix.Errno)
++	}
++}
++
++func BlockingReadvUntilStopped(efd, fd int, iovecs []unix.Iovec) (int, unix.Errno) {
++	if len(iovecs) == 0 {
++		return 0, 0
++	}
++	for {
++		n, _, err := unix.Syscall(unix.SYS_READV, uintptr(fd), uintptr(unsafe.Pointer(&iovecs[0])), uintptr(len(iovecs)))
++		switch err {
++		case 0:
++			return int(n), 0
++		case unix.EINTR:
++			continue
++		case unix.EAGAIN:
++			stopped, err := BlockingPollUntilStopped(efd, fd, unix.POLLIN)
++			if stopped {
++				return -1, err
++			}
++			if err == 0 {
++				continue
++			}
++			return 0, err
++		default:
++			return 0, err
++		}
++	}
++}
++
++func BlockingRecvMMsgUntilStopped(efd, fd int, msgHdrs []MMsgHdr) (int, unix.Errno) {
++	for i := range msgHdrs {
++		for {
++			n, _, err := unix.Syscall(unix.SYS_RECVMSG, uintptr(fd), uintptr(unsafe.Pointer(&msgHdrs[i].Msg)), unix.MSG_DONTWAIT)
++			if err == 0 {
++				msgHdrs[i].Len = uint32(n)
++				break
++			}
++			if err == unix.EINTR {
++				continue
++			}
++			if i != 0 {
++				return i, 0
++			}
++			if err != unix.EAGAIN {
++				return 0, err
++			}
++			stopped, err := BlockingPollUntilStopped(efd, fd, unix.POLLIN)
++			if stopped {
++				return -1, err
++			}
++			if err != 0 {
++				return 0, err
++			}
++		}
++	}
++	return len(msgHdrs), 0
++}
++
++func BlockingPollUntilStopped(efd, fd int, events int16) (bool, unix.Errno) {
++	stopped, err := poll(efd, fd, events)
++	if err != nil {
++		return stopped, err.(unix.Errno)
++	}
++	return stopped, 0
++}
++
++func poll(efd, fd int, events int16) (bool, error) {
++	fds := [2]unix.PollFd{{Fd: int32(efd), Events: unix.POLLIN}, {Fd: int32(fd), Events: events}}
++	for {
++		_, err := unix.Poll(fds[:], -1)
++		if err == unix.EINTR {
++			continue
++		}
++		if err != nil {
++			return false, err
++		}
++		if fds[0].Revents&unix.POLLIN != 0 {
++			return true, nil
++		}
++		if fds[1].Revents&unix.POLLNVAL != 0 {
++			return false, unix.EBADF
++		}
++		if fds[1].Revents&(unix.POLLHUP|unix.POLLERR) != 0 && fds[1].Revents&events == 0 {
++			return false, unix.ECONNRESET
++		}
++		return false, nil
++	}
++}
+--- a/pkg/rawfile/rawfile_unsafe.go
++++ b/pkg/rawfile/rawfile_unsafe.go
+@@ -23,56 +23,6 @@
+ 
+ 	"golang.org/x/sys/unix"
+ )
+-
+-// SizeofIovec is the size of a unix.Iovec in bytes.
+-const SizeofIovec = unsafe.Sizeof(unix.Iovec{})
+-
+-// MaxIovs is UIO_MAXIOV, the maximum number of iovecs that may be passed to a
+-// host system call in a single array.
+-const MaxIovs = 1024
+-
+-// IovecFromBytes returns a unix.Iovec representing bs.
+-//
+-// Preconditions: len(bs) > 0.
+-func IovecFromBytes(bs []byte) unix.Iovec {
+-	iov := unix.Iovec{
+-		Base: &bs[0],
+-	}
+-	iov.SetLen(len(bs))
+-	return iov
+-}
+-
+-func bytesFromIovec(iov unix.Iovec) []byte {
+-	ptr := unsafe.Pointer(iov.Base)
+-	return unsafe.Slice((*byte)(ptr), int(iov.Len))
+-}
+-
+-// AppendIovecFromBytes returns append(iovs, IovecFromBytes(bs)). If len(bs) ==
+-// 0, AppendIovecFromBytes returns iovs without modification. If len(iovs) >=
+-// max, AppendIovecFromBytes replaces the final iovec in iovs with one that
+-// also includes the contents of bs. Note that this implies that
+-// AppendIovecFromBytes is only usable when the returned iovec slice is used as
+-// the source of a write.
+-func AppendIovecFromBytes(iovs []unix.Iovec, bs []byte, max int) []unix.Iovec {
+-	if len(bs) == 0 {
+-		return iovs
+-	}
+-	if len(iovs) < max {
+-		return append(iovs, IovecFromBytes(bs))
+-	}
+-	iovs[len(iovs)-1] = IovecFromBytes(append(bytesFromIovec(iovs[len(iovs)-1]), bs...))
+-	return iovs
+-}
+-
+-// MMsgHdr represents the mmsg_hdr structure required by recvmmsg() on linux.
+-type MMsgHdr struct {
+-	Msg unix.Msghdr
+-	Len uint32
+-	_   [4]byte
+-}
+-
+-// SizeofMMsgHdr is the size of a MMsgHdr in bytes.
+-const SizeofMMsgHdr = unsafe.Sizeof(MMsgHdr{})
+ 
+ // GetMTU determines the MTU of a network interface device.
+ func GetMTU(name string) (uint32, error) {
+--- a/pkg/safecopy/sighandler_arm64.s
++++ b/pkg/safecopy/sighandler_arm64.s
+@@ -14,6 +14,15 @@
+ 
+ #include "textflag.h"
+ 
++#ifdef GOOS_darwin
++#define SIGSEGV 11
++#define UC_MCONTEXT 48
++#define REG_R0 16
++#define REG_R1 24
++#define REG_PC 272
++#define SI_CODE 8
++#define SI_ADDR 24
++#else
+ // The signals handled by sigHandler.
+ #define SIGBUS 7
+ #define SIGSEGV 11
+@@ -26,6 +35,7 @@
+ // Offset to the si_addr field of siginfo.
+ #define SI_CODE 0x08
+ #define SI_ADDR 0x10
++#endif
+ 
+ // signalHandler is the signal handler for SIGSEGV and SIGBUS signals. It must
+ // not be set up as a handler to any other signals.
+@@ -53,7 +63,15 @@
+ 	BLE original_handler
+ 
+ 	// Check if PC is within the area we care about.
+-	MOVD REG_PC(R2), R7
++#ifdef GOOS_darwin
++	CMPW $3, R7
++	BHI original_handler
++	MOVD UC_MCONTEXT(R2), R6
++	CBZ R6, original_handler
++#else
++	MOVD R2, R6
++#endif
++	MOVD REG_PC(R6), R7
+ 	MOVD ·memcpyBegin(SB), R8
+ 	CMP R8, R7
+ 	BLO not_memcpy
+@@ -131,14 +149,14 @@
+ 
+ handle_fault:
+ 	// Entered with the address of the fault handler in R7; store it in PC.
+-	MOVD R7, REG_PC(R2)
++	MOVD R7, REG_PC(R6)
+ 
+ 	// Store the faulting address in R0.
+ 	MOVD SI_ADDR(R1), R7
+-	MOVD R7, REG_R0(R2)
++	MOVD R7, REG_R0(R6)
+ 
+ 	// Store the signal number in R1.
+-	MOVW R0, REG_R1(R2)
++	MOVW R0, REG_R1(R6)
+ 
+ 	RET
+ 
+--- /dev/null
++++ b/pkg/seccomp/seccomp_darwin.go
+@@ -0,0 +1,9 @@
++package seccomp
++
++import (
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/bpf"
++)
++
++func SetFilter([]bpf.Instruction) error             { return unix.ENOSYS }
++func SetFilterInChild([]bpf.Instruction) unix.Errno { return unix.ENOSYS }
+--- a/pkg/seccomp/seccomp_unsafe.go
++++ b/pkg/seccomp/seccomp_unsafe.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package seccomp
+ 
+--- a/pkg/sentry/fdimport/fdimport.go
++++ b/pkg/sentry/fdimport/fdimport.go
+@@ -129,11 +129,11 @@
+ }
+ 
+ func getFDFlags(f *fd.FD) (kernel.FDFlags, error) {
+-	fdflags, _, errno := unix.Syscall(unix.SYS_FCNTL, uintptr(f.FD()), unix.F_GETFD, 0)
+-	if errno != 0 {
+-		return kernel.FDFlags{}, fmt.Errorf("failed to get fd flags for fd %d (errno=%d)", f, errno)
++	fdflags, err := unix.FcntlInt(uintptr(f.FD()), unix.F_GETFD, 0)
++	if err != nil {
++		return kernel.FDFlags{}, fmt.Errorf("failed to get fd flags for %v: %w", f, err)
+ 	}
+ 	return kernel.FDFlags{
+-		CloseOnExec: fdflags&unix.O_CLOEXEC != 0,
++		CloseOnExec: fdflags&unix.FD_CLOEXEC != 0,
+ 	}, nil
+ }
+--- a/pkg/sentry/fsimpl/eventfd/eventfd.go
++++ b/pkg/sentry/fsimpl/eventfd/eventfd.go
+@@ -139,7 +139,7 @@
+ 	// eventfd2 accepts a 32-bit initial value, but writes can raise the
+ 	// counter above that before a device asks for a host fd.
+ 	initVal := uint32(efd.val)
+-	fd, err := unix.Eventfd(uint(initVal), flags)
++	fd, err := newHostEventfd(uint(initVal), flags)
+ 	if err != nil {
+ 		return -1, err
+ 	}
+--- /dev/null
++++ b/pkg/sentry/fsimpl/eventfd/host_darwin.go
+@@ -0,0 +1,5 @@
++package eventfd
++
++import "golang.org/x/sys/unix"
++
++func newHostEventfd(uint, int) (int, error) { return -1, unix.ENOSYS }
+--- /dev/null
++++ b/pkg/sentry/fsimpl/eventfd/host_linux.go
+@@ -0,0 +1,7 @@
++package eventfd
++
++import "golang.org/x/sys/unix"
++
++func newHostEventfd(initVal uint, flags int) (int, error) {
++	return unix.Eventfd(initVal, flags)
++}
+--- a/pkg/sentry/fsimpl/host/host.go
++++ b/pkg/sentry/fsimpl/host/host.go
+@@ -107,22 +107,6 @@
+ 	return v.mode.Load()
+ }
+ 
+-func isEpollable(fd int) bool {
+-	epollfd, err := unix.EpollCreate1(0)
+-	if err != nil {
+-		// This shouldn't happen. If it does, just say file doesn't support epoll.
+-		return false
+-	}
+-	defer unix.Close(epollfd)
+-
+-	event := unix.EpollEvent{
+-		Fd:     int32(fd),
+-		Events: unix.EPOLLIN,
+-	}
+-	err = unix.EpollCtl(epollfd, unix.EPOLL_CTL_ADD, fd, &event)
+-	return err == nil
+-}
+-
+ // inode implements kernfs.Inode.
+ //
+ // +stateify savable
+@@ -363,11 +347,11 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		flags = uint32(flagsInt)
++		flags = guestOpenFlags(flagsInt)
+ 	}
+ 
+ 	fileType := linux.FileMode(stat.Mode).FileType()
+-	if fileType == 0 && isHostEventFdDevice(stat.Dev) {
++	if fileType == 0 && isHostEventFdDevice(uint64(stat.Dev)) {
+ 		// This is an event fd. No inode needed.
+ 		vfsObj := mnt.Filesystem().VirtualFilesystem()
+ 		return eventfd.NewFromHost(ctx, vfsObj, hostFD, flags)
+@@ -381,7 +365,7 @@
+ 			enabled: true,
+ 			uid:     atomicbitops.FromUint32(uint32(opts.UID)),
+ 			gid:     atomicbitops.FromUint32(uint32(opts.GID)),
+-			mode:    atomicbitops.FromUint32(stat.Mode),
++			mode:    atomicbitops.FromUint32(uint32(stat.Mode)),
+ 		}
+ 	}
+ 	i.restorable = opts.Restorable
+@@ -497,92 +481,7 @@
+ 		return linux.Statx{}, linuxerr.EINVAL
+ 	}
+ 
+-	// Limit our host call only to known flags.
+-	mask := opts.Mask & linux.STATX_ALL
+-	var s unix.Statx_t
+-	err := unix.Statx(i.hostFD, "", int(unix.AT_EMPTY_PATH|opts.Sync), int(mask), &s)
+-	if linuxerr.Equals(linuxerr.ENOSYS, err) {
+-		// Fallback to fstat(2), if statx(2) is not supported on the host.
+-		//
+-		// TODO(b/151263641): Remove fallback.
+-		return i.statxFromStat(i.devMinor)
+-	}
+-	if err != nil {
+-		return linux.Statx{}, err
+-	}
+-
+-	// Unconditionally fill blksize, attributes, and device numbers, as
+-	// indicated by /include/uapi/linux/stat.h. Inode number is always
+-	// available, since we use our own rather than the host's.
+-	ls := linux.Statx{
+-		Mask:           linux.STATX_INO,
+-		Blksize:        s.Blksize,
+-		Attributes:     s.Attributes,
+-		Ino:            i.ino,
+-		AttributesMask: s.Attributes_mask,
+-		DevMajor:       linux.UNNAMED_MAJOR,
+-		DevMinor:       i.devMinor,
+-	}
+-	// Clear STATX_ATTR_MOUNT_ROOT passed through from the host; the sentry VFS
+-	// sets it from its own mounts.
+-	ls.Attributes &^= linux.STATX_ATTR_MOUNT_ROOT
+-	ls.AttributesMask &^= linux.STATX_ATTR_MOUNT_ROOT
+-
+-	// Copy other fields that were returned by the host. RdevMajor/RdevMinor
+-	// are never copied (and therefore left as zero), so as not to expose host
+-	// device numbers.
+-	ls.Mask |= s.Mask & linux.STATX_ALL
+-	if s.Mask&linux.STATX_TYPE != 0 {
+-		if i.virtualOwner.enabled {
+-			ls.Mode |= uint16(i.virtualOwner.atomicMode()) & linux.S_IFMT
+-		} else {
+-			ls.Mode |= s.Mode & linux.S_IFMT
+-		}
+-	}
+-	if s.Mask&linux.STATX_MODE != 0 {
+-		if i.virtualOwner.enabled {
+-			ls.Mode |= uint16(i.virtualOwner.atomicMode()) &^ linux.S_IFMT
+-		} else {
+-			ls.Mode |= s.Mode &^ linux.S_IFMT
+-		}
+-	}
+-	if s.Mask&linux.STATX_NLINK != 0 {
+-		ls.Nlink = s.Nlink
+-	}
+-	if s.Mask&linux.STATX_UID != 0 {
+-		if i.virtualOwner.enabled {
+-			ls.UID = i.virtualOwner.atomicUID()
+-		} else {
+-			ls.UID = s.Uid
+-		}
+-	}
+-	if s.Mask&linux.STATX_GID != 0 {
+-		if i.virtualOwner.enabled {
+-			ls.GID = i.virtualOwner.atomicGID()
+-		} else {
+-			ls.GID = s.Gid
+-		}
+-	}
+-	if s.Mask&linux.STATX_ATIME != 0 {
+-		ls.Atime = unixToLinuxStatxTimestamp(s.Atime)
+-	}
+-	if s.Mask&linux.STATX_BTIME != 0 {
+-		ls.Btime = unixToLinuxStatxTimestamp(s.Btime)
+-	}
+-	if s.Mask&linux.STATX_CTIME != 0 {
+-		ls.Ctime = unixToLinuxStatxTimestamp(s.Ctime)
+-	}
+-	if s.Mask&linux.STATX_MTIME != 0 {
+-		ls.Mtime = unixToLinuxStatxTimestamp(s.Mtime)
+-	}
+-	if s.Mask&linux.STATX_SIZE != 0 {
+-		ls.Size = s.Size
+-	}
+-	if s.Mask&linux.STATX_BLOCKS != 0 {
+-		ls.Blocks = s.Blocks
+-	}
+-
+-	return ls, nil
++	return i.hostStatx(opts)
+ }
+ 
+ // statxFromStat is a best-effort fallback for inode.Stat() if the host does not
+@@ -626,7 +525,7 @@
+ 	if i.virtualOwner.enabled {
+ 		stat.Uid = i.virtualOwner.atomicUID()
+ 		stat.Gid = i.virtualOwner.atomicGID()
+-		stat.Mode = i.virtualOwner.atomicMode()
++		setHostMode(stat, i.virtualOwner.atomicMode())
+ 	}
+ 	return nil
+ }
+@@ -761,7 +660,7 @@
+ // Supported flags for Open.
+ //
+ // TODO(gvisor.dev/issue/2601): Support O_NONBLOCK by adding RWF_NOWAIT to pread/pwrite calls.
+-const supportedOpenFlags = unix.O_ACCMODE | unix.O_NONBLOCK | unix.O_DSYNC | unix.O_SYNC | unix.O_APPEND
++const supportedOpenFlags = linux.O_ACCMODE | linux.O_NONBLOCK | linux.O_DSYNC | linux.O_SYNC | linux.O_APPEND
+ 
+ func (i *inode) open(ctx context.Context, d *kernfs.Dentry, mnt *vfs.Mount, fileType linux.FileMode, flags uint32) (*vfs.FileDescription, error) {
+ 	flags &= supportedOpenFlags
+@@ -907,7 +806,7 @@
+ 	if f.inode.readonly {
+ 		return linuxerr.EPERM
+ 	}
+-	return unix.Fallocate(f.inode.hostFD, uint32(mode), int64(offset), int64(length))
++	return hostFallocate(f.inode.hostFD, uint32(mode), int64(offset), int64(length))
+ }
+ 
+ // PRead implements vfs.FileDescriptionImpl.PRead.
+@@ -1053,7 +952,7 @@
+ 				return int64(n), syncErr
+ 			}
+ 		} else if statusFlags&linux.O_DSYNC != 0 {
+-			if syncErr := unix.Fdatasync(hostFD); syncErr != nil {
++			if syncErr := hostFdatasync(hostFD); syncErr != nil {
+ 				return int64(n), syncErr
+ 			}
+ 		}
+@@ -1134,7 +1033,7 @@
+ 		return linuxerr.EPERM
+ 	}
+ 	if opts.DataOnly {
+-		return unix.Fdatasync(f.inode.hostFD)
++		return hostFdatasync(f.inode.hostFD)
+ 	}
+ 	return unix.Fsync(f.inode.hostFD)
+ }
+@@ -1250,28 +1149,3 @@
+ 
+ 	return f.FileDescriptionDefaultImpl.Ioctl(ctx, uio, sysno, args)
+ }
+-
+-// hostEventFdDevice is the host device that host event fds are associated
+-// with. It is calculated once lazily.
+-var hostEventFdDevice uint64
+-var hostEventFdDeviceOnce sync.Once
+-
+-// isHostEventFdDevice initializes hostEventFdDevice and compares it to the
+-// given host device id.
+-func isHostEventFdDevice(dev uint64) bool {
+-	hostEventFdDeviceOnce.Do(func() {
+-		efd, _, err := unix.RawSyscall(unix.SYS_EVENTFD2, 0, 0, 0)
+-		if err != 0 {
+-			log.Warningf("failed to create dummy eventfd: %v. Importing eventfds will fail", error(err))
+-			return
+-		}
+-		defer unix.Close(int(efd))
+-		var stat unix.Stat_t
+-		if err := unix.Fstat(int(efd), &stat); err != nil {
+-			log.Warningf("failed to stat dummy eventfd: %v. Importing eventfds will fail", error(err))
+-			return
+-		}
+-		hostEventFdDevice = stat.Dev
+-	})
+-	return dev == hostEventFdDevice
+-}
+--- /dev/null
++++ b/pkg/sentry/fsimpl/host/host_darwin.go
+@@ -0,0 +1,74 @@
++package host
++
++import (
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/abi/linux"
++	"gvisor.dev/gvisor/pkg/sentry/vfs"
++)
++
++func isEpollable(fd int) bool {
++	var stat unix.Stat_t
++	if unix.Fstat(fd, &stat) != nil {
++		return false
++	}
++	switch stat.Mode & unix.S_IFMT {
++	case unix.S_IFCHR, unix.S_IFIFO, unix.S_IFSOCK:
++		return true
++	default:
++		return false
++	}
++}
++
++func (i *inode) hostStatx(vfs.StatOptions) (linux.Statx, error) {
++	return i.statxFromStat(i.devMinor)
++}
++
++func isHostEventFdDevice(uint64) bool            { return false }
++func setHostMode(stat *unix.Stat_t, mode uint32) { stat.Mode = uint16(mode) }
++
++var hostFdatasync = unix.Fsync
++
++func hostFallocate(fd int, mode uint32, off, length int64) error {
++	if mode != linux.FALLOC_FL_PUNCH_HOLE|linux.FALLOC_FL_KEEP_SIZE {
++		return unix.EOPNOTSUPP
++	}
++	hole := unix.Fstore_t{Offset: off, Length: length}
++	return unix.FcntlFstore(uintptr(fd), unix.F_PUNCHHOLE, &hole)
++}
++
++func setTimestamps(fd int, ts *[2]unix.Timespec) error {
++	times := *ts
++	if times[0].Nsec == linux.UTIME_OMIT || times[1].Nsec == linux.UTIME_OMIT {
++		var stat unix.Stat_t
++		if err := unix.Fstat(fd, &stat); err != nil {
++			return err
++		}
++		if times[0].Nsec == linux.UTIME_OMIT {
++			times[0] = stat.Atim
++		}
++		if times[1].Nsec == linux.UTIME_OMIT {
++			times[1] = stat.Mtim
++		}
++	}
++	tv := []unix.Timeval{unix.NsecToTimeval(times[0].Nano()), unix.NsecToTimeval(times[1].Nano())}
++	return unix.Futimes(fd, tv)
++}
++
++func guestOpenFlags(flags int) uint32 {
++	guest := uint32(flags & unix.O_ACCMODE)
++	if flags&unix.O_NONBLOCK != 0 {
++		guest |= linux.O_NONBLOCK
++	}
++	if flags&unix.O_APPEND != 0 {
++		guest |= linux.O_APPEND
++	}
++	if flags&unix.O_SYNC != 0 {
++		guest |= linux.O_SYNC
++	}
++	if flags&unix.O_DSYNC != 0 {
++		guest |= linux.O_DSYNC
++	}
++	return guest
++}
++
++const hostFionread = 0x4004667f // _IOR('f', 127, int)
+--- /dev/null
++++ b/pkg/sentry/fsimpl/host/host_linux.go
+@@ -0,0 +1,153 @@
++package host
++
++import (
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/abi/linux"
++	"gvisor.dev/gvisor/pkg/errors/linuxerr"
++	"gvisor.dev/gvisor/pkg/log"
++	"gvisor.dev/gvisor/pkg/sentry/vfs"
++	"gvisor.dev/gvisor/pkg/sync"
++)
++
++func isEpollable(fd int) bool {
++	epollfd, err := unix.EpollCreate1(0)
++	if err != nil {
++		// This shouldn't happen. If it does, just say file doesn't support epoll.
++		return false
++	}
++	defer unix.Close(epollfd)
++
++	event := unix.EpollEvent{
++		Fd:     int32(fd),
++		Events: unix.EPOLLIN,
++	}
++	err = unix.EpollCtl(epollfd, unix.EPOLL_CTL_ADD, fd, &event)
++	return err == nil
++}
++
++func (i *inode) hostStatx(opts vfs.StatOptions) (linux.Statx, error) {
++	// Limit our host call only to known flags.
++	mask := opts.Mask & linux.STATX_ALL
++	var s unix.Statx_t
++	err := unix.Statx(i.hostFD, "", int(unix.AT_EMPTY_PATH|opts.Sync), int(mask), &s)
++	if linuxerr.Equals(linuxerr.ENOSYS, err) {
++		// Fallback to fstat(2), if statx(2) is not supported on the host.
++		//
++		// TODO(b/151263641): Remove fallback.
++		return i.statxFromStat(i.devMinor)
++	}
++	if err != nil {
++		return linux.Statx{}, err
++	}
++
++	// Unconditionally fill blksize, attributes, and device numbers, as
++	// indicated by /include/uapi/linux/stat.h. Inode number is always
++	// available, since we use our own rather than the host's.
++	ls := linux.Statx{
++		Mask:           linux.STATX_INO,
++		Blksize:        s.Blksize,
++		Attributes:     s.Attributes,
++		Ino:            i.ino,
++		AttributesMask: s.Attributes_mask,
++		DevMajor:       linux.UNNAMED_MAJOR,
++		DevMinor:       i.devMinor,
++	}
++	// Clear STATX_ATTR_MOUNT_ROOT passed through from the host; the sentry VFS
++	// sets it from its own mounts.
++	ls.Attributes &^= linux.STATX_ATTR_MOUNT_ROOT
++	ls.AttributesMask &^= linux.STATX_ATTR_MOUNT_ROOT
++
++	// Copy other fields that were returned by the host. RdevMajor/RdevMinor
++	// are never copied (and therefore left as zero), so as not to expose host
++	// device numbers.
++	ls.Mask |= s.Mask & linux.STATX_ALL
++	if s.Mask&linux.STATX_TYPE != 0 {
++		if i.virtualOwner.enabled {
++			ls.Mode |= uint16(i.virtualOwner.atomicMode()) & linux.S_IFMT
++		} else {
++			ls.Mode |= s.Mode & linux.S_IFMT
++		}
++	}
++	if s.Mask&linux.STATX_MODE != 0 {
++		if i.virtualOwner.enabled {
++			ls.Mode |= uint16(i.virtualOwner.atomicMode()) &^ linux.S_IFMT
++		} else {
++			ls.Mode |= s.Mode &^ linux.S_IFMT
++		}
++	}
++	if s.Mask&linux.STATX_NLINK != 0 {
++		ls.Nlink = s.Nlink
++	}
++	if s.Mask&linux.STATX_UID != 0 {
++		if i.virtualOwner.enabled {
++			ls.UID = i.virtualOwner.atomicUID()
++		} else {
++			ls.UID = s.Uid
++		}
++	}
++	if s.Mask&linux.STATX_GID != 0 {
++		if i.virtualOwner.enabled {
++			ls.GID = i.virtualOwner.atomicGID()
++		} else {
++			ls.GID = s.Gid
++		}
++	}
++	if s.Mask&linux.STATX_ATIME != 0 {
++		ls.Atime = unixToLinuxStatxTimestamp(s.Atime)
++	}
++	if s.Mask&linux.STATX_BTIME != 0 {
++		ls.Btime = unixToLinuxStatxTimestamp(s.Btime)
++	}
++	if s.Mask&linux.STATX_CTIME != 0 {
++		ls.Ctime = unixToLinuxStatxTimestamp(s.Ctime)
++	}
++	if s.Mask&linux.STATX_MTIME != 0 {
++		ls.Mtime = unixToLinuxStatxTimestamp(s.Mtime)
++	}
++	if s.Mask&linux.STATX_SIZE != 0 {
++		ls.Size = s.Size
++	}
++	if s.Mask&linux.STATX_BLOCKS != 0 {
++		ls.Blocks = s.Blocks
++	}
++
++	return ls, nil
++}
++
++// hostEventFdDevice is the host device that host event fds are associated
++// with. It is calculated once lazily.
++var hostEventFdDevice uint64
++var hostEventFdDeviceOnce sync.Once
++
++// isHostEventFdDevice initializes hostEventFdDevice and compares it to the
++// given host device id.
++func isHostEventFdDevice(dev uint64) bool {
++	hostEventFdDeviceOnce.Do(func() {
++		efd, _, err := unix.RawSyscall(unix.SYS_EVENTFD2, 0, 0, 0)
++		if err != 0 {
++			log.Warningf("failed to create dummy eventfd: %v. Importing eventfds will fail", error(err))
++			return
++		}
++		defer unix.Close(int(efd))
++		var stat unix.Stat_t
++		if err := unix.Fstat(int(efd), &stat); err != nil {
++			log.Warningf("failed to stat dummy eventfd: %v. Importing eventfds will fail", error(err))
++			return
++		}
++		hostEventFdDevice = stat.Dev
++	})
++	return dev == hostEventFdDevice
++}
++
++func unixToLinuxStatxTimestamp(ts unix.StatxTimestamp) linux.StatxTimestamp {
++	return linux.StatxTimestamp{Sec: ts.Sec, Nsec: ts.Nsec}
++}
++
++var hostFallocate = unix.Fallocate
++var hostFdatasync = unix.Fdatasync
++
++func setHostMode(stat *unix.Stat_t, mode uint32) { stat.Mode = mode }
++
++func guestOpenFlags(flags int) uint32 { return uint32(flags) }
++
++const hostFionread = linux.FIONREAD
+--- a/pkg/sentry/fsimpl/host/host_unsafe.go
++++ b/pkg/sentry/fsimpl/host/host_unsafe.go
+@@ -18,12 +18,11 @@
+ 	"unsafe"
+ 
+ 	"golang.org/x/sys/unix"
+-	"gvisor.dev/gvisor/pkg/abi/linux"
+ )
+ 
+ func ioctlFionread(fd int) (uint32, error) {
+ 	var v uint32
+-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), linux.FIONREAD, uintptr(unsafe.Pointer(&v))); errno != 0 {
++	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), hostFionread, uintptr(unsafe.Pointer(&v))); errno != 0 {
+ 		return 0, errno
+ 	}
+ 	return v, nil
+--- /dev/null
++++ b/pkg/sentry/fsimpl/host/ioctl_darwin.go
+@@ -0,0 +1,186 @@
++package host
++
++import (
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/abi/linux"
++)
++
++type termFlag struct {
++	guest uint32
++	host  uint64
++}
++
++var inputFlags = [...]termFlag{
++	{linux.IGNBRK, unix.IGNBRK}, {linux.BRKINT, unix.BRKINT},
++	{linux.IGNPAR, unix.IGNPAR}, {linux.PARMRK, unix.PARMRK},
++	{linux.INPCK, unix.INPCK}, {linux.ISTRIP, unix.ISTRIP},
++	{linux.INLCR, unix.INLCR}, {linux.IGNCR, unix.IGNCR}, {linux.ICRNL, unix.ICRNL},
++	{linux.IXON, unix.IXON}, {linux.IXANY, unix.IXANY}, {linux.IXOFF, unix.IXOFF},
++	{linux.IMAXBEL, unix.IMAXBEL}, {linux.IUTF8, unix.IUTF8},
++}
++
++var outputFlags = [...]termFlag{
++	{linux.OPOST, unix.OPOST}, {linux.ONLCR, unix.ONLCR},
++	{linux.OCRNL, unix.OCRNL}, {linux.ONOCR, unix.ONOCR}, {linux.ONLRET, unix.ONLRET},
++}
++
++var controlFlags = [...]termFlag{
++	{linux.CSTOPB, unix.CSTOPB}, {linux.CREAD, unix.CREAD}, {linux.PARENB, unix.PARENB},
++	{linux.PARODD, unix.PARODD}, {linux.HUPCL, unix.HUPCL}, {linux.CLOCAL, unix.CLOCAL},
++	{linux.CRTSCTS, unix.CRTSCTS},
++}
++
++var localFlags = [...]termFlag{
++	{linux.ISIG, unix.ISIG}, {linux.ICANON, unix.ICANON},
++	{linux.ECHO, unix.ECHO}, {linux.ECHOE, unix.ECHOE}, {linux.ECHOK, unix.ECHOK},
++	{linux.ECHONL, unix.ECHONL}, {linux.NOFLSH, unix.NOFLSH}, {linux.TOSTOP, unix.TOSTOP},
++	{linux.ECHOCTL, unix.ECHOCTL}, {linux.ECHOPRT, unix.ECHOPRT}, {linux.ECHOKE, unix.ECHOKE},
++	{linux.FLUSHO, unix.FLUSHO}, {linux.PENDIN, unix.PENDIN}, {linux.IEXTEN, unix.IEXTEN},
++}
++
++var termChars = [...]struct{ guest, host int }{
++	{linux.VINTR, unix.VINTR}, {linux.VQUIT, unix.VQUIT}, {linux.VERASE, unix.VERASE},
++	{linux.VKILL, unix.VKILL}, {linux.VEOF, unix.VEOF}, {linux.VTIME, unix.VTIME},
++	{linux.VMIN, unix.VMIN}, {linux.VSTART, unix.VSTART}, {linux.VSTOP, unix.VSTOP},
++	{linux.VSUSP, unix.VSUSP}, {linux.VEOL, unix.VEOL}, {linux.VREPRINT, unix.VREPRINT},
++	{linux.VDISCARD, unix.VDISCARD}, {linux.VWERASE, unix.VWERASE},
++	{linux.VLNEXT, unix.VLNEXT}, {linux.VEOL2, unix.VEOL2},
++}
++
++var baudRates = [...]uint64{
++	0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800,
++	9600, 19200, 38400, 57600, 115200, 230400, 460800, 500000, 576000,
++	921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000, 3500000, 4000000,
++}
++
++func linuxBaud(speed uint64) uint32 {
++	for idx, rate := range baudRates {
++		if rate == speed {
++			if idx < 16 {
++				return uint32(idx)
++			}
++			return linux.CBAUDEX | uint32(idx-15)
++		}
++	}
++	return linux.BOTHER
++}
++
++func hostBaud(flag uint32, speed uint32) uint64 {
++	flag &= linux.CBAUD
++	if flag == linux.BOTHER {
++		return uint64(speed)
++	}
++	if flag&linux.CBAUDEX != 0 {
++		flag = (flag &^ linux.CBAUDEX) + 15
++	}
++	return baudRates[flag]
++}
++
++func guestFlags(host uint64, flags []termFlag) uint32 {
++	var guest uint32
++	for _, flag := range flags {
++		if host&flag.host == flag.host {
++			guest |= flag.guest
++		}
++	}
++	return guest
++}
++
++func setFlags(host uint64, guest uint32, flags []termFlag) uint64 {
++	for _, flag := range flags {
++		host &^= flag.host
++		if guest&flag.guest != 0 {
++			host |= flag.host
++		}
++	}
++	return host
++}
++
++func IsTTY(fd int) bool {
++	_, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
++	return err == nil
++}
++
++func ioctlGetTermios(fd int) (*linux.Termios, error) {
++	t, err := ioctlGetTermios2(fd)
++	if err != nil {
++		return nil, err
++	}
++	term := t.ToTermios()
++	return &term, nil
++}
++
++func ioctlGetTermios2(fd int) (*linux.KernelTermios, error) {
++	t, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
++	if err != nil {
++		return nil, err
++	}
++	guest := &linux.KernelTermios{
++		InputFlags:   guestFlags(t.Iflag, inputFlags[:]),
++		OutputFlags:  guestFlags(t.Oflag, outputFlags[:]),
++		ControlFlags: guestFlags(t.Cflag, controlFlags[:]) | uint32(t.Cflag&unix.CSIZE)>>4 | linuxBaud(t.Ospeed),
++		LocalFlags:   guestFlags(t.Lflag, localFlags[:]),
++		InputSpeed:   uint32(t.Ispeed),
++		OutputSpeed:  uint32(t.Ospeed),
++	}
++	if t.Ispeed != t.Ospeed && t.Ispeed != 0 {
++		guest.ControlFlags |= linuxBaud(t.Ispeed) << linux.IBSHIFT
++	}
++	for _, idx := range termChars {
++		c := t.Cc[idx.host]
++		if c != 0xff || idx.guest == linux.VMIN || idx.guest == linux.VTIME {
++			guest.ControlCharacters[idx.guest] = c
++		}
++	}
++	return guest, nil
++}
++
++func ioctlSetTermios(fd int, req uint64, term *linux.Termios) error {
++	var t linux.KernelTermios
++	t.FromTermios(*term)
++	return ioctlSetTermios2(fd, req, &t)
++}
++
++func ioctlSetTermios2(fd int, req uint64, term *linux.KernelTermios) error {
++	t, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
++	if err != nil {
++		return err
++	}
++	t.Iflag = setFlags(t.Iflag, term.InputFlags, inputFlags[:])
++	t.Oflag = setFlags(t.Oflag, term.OutputFlags, outputFlags[:])
++	t.Cflag = setFlags(t.Cflag, term.ControlFlags, controlFlags[:])
++	t.Cflag = t.Cflag&^unix.CSIZE | uint64(term.ControlFlags&linux.CSIZE)<<4
++	t.Lflag = setFlags(t.Lflag, term.LocalFlags, localFlags[:])
++	t.Ospeed = hostBaud(term.ControlFlags, term.OutputSpeed)
++	t.Ispeed = 0
++	if term.ControlFlags&linux.CIBAUD != 0 {
++		t.Ispeed = hostBaud(term.ControlFlags>>linux.IBSHIFT, term.InputSpeed)
++	}
++	for _, idx := range termChars {
++		c := term.ControlCharacters[idx.guest]
++		if c == 0 && idx.guest != linux.VMIN && idx.guest != linux.VTIME {
++			c = 0xff
++		}
++		t.Cc[idx.host] = c
++	}
++	hostReq := uint(unix.TIOCSETA)
++	switch req {
++	case linux.TCSETSW, linux.TCSETSW2:
++		hostReq = unix.TIOCSETAW
++	case linux.TCSETSF, linux.TCSETSF2:
++		hostReq = unix.TIOCSETAF
++	}
++	return unix.IoctlSetTermios(fd, hostReq, t)
++}
++
++func ioctlGetWinsize(fd int) (*linux.Winsize, error) {
++	w, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
++	if err != nil {
++		return nil, err
++	}
++	return &linux.Winsize{Row: w.Row, Col: w.Col, Xpixel: w.Xpixel, Ypixel: w.Ypixel}, nil
++}
++
++func ioctlSetWinsize(fd int, w *linux.Winsize) error {
++	return unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: w.Row, Col: w.Col, Xpixel: w.Xpixel, Ypixel: w.Ypixel})
++}
+--- a/pkg/sentry/fsimpl/host/ioctl_unsafe.go
++++ b/pkg/sentry/fsimpl/host/ioctl_unsafe.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package host
+ 
+--- a/pkg/sentry/fsimpl/host/util.go
++++ b/pkg/sentry/fsimpl/host/util.go
+@@ -24,17 +24,13 @@
+ 	if omit {
+ 		return unix.Timespec{
+ 			Sec:  0,
+-			Nsec: unix.UTIME_OMIT,
++			Nsec: linux.UTIME_OMIT,
+ 		}
+ 	}
+ 	return unix.Timespec{
+ 		Sec:  ts.Sec,
+ 		Nsec: int64(ts.Nsec),
+ 	}
+-}
+-
+-func unixToLinuxStatxTimestamp(ts unix.StatxTimestamp) linux.StatxTimestamp {
+-	return linux.StatxTimestamp{Sec: ts.Sec, Nsec: ts.Nsec}
+ }
+ 
+ func timespecToStatxTimestamp(ts unix.Timespec) linux.StatxTimestamp {
+@@ -44,5 +40,5 @@
+ // isBlockError checks if an error is EAGAIN or EWOULDBLOCK.
+ // If so, they can be transformed into linuxerr.ErrWouldBlock.
+ func isBlockError(err error) bool {
+-	return linuxerr.Equals(linuxerr.EAGAIN, err) || linuxerr.Equals(linuxerr.EWOULDBLOCK, err)
++	return err == unix.EAGAIN || err == unix.EWOULDBLOCK || err == linuxerr.EAGAIN
+ }
+--- a/pkg/sentry/fsimpl/host/util_unsafe.go
++++ b/pkg/sentry/fsimpl/host/util_unsafe.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package host
+ 
+--- a/pkg/sentry/fsimpl/proc/nvproxy.go
++++ b/pkg/sentry/fsimpl/proc/nvproxy.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package proc
+ 
+--- /dev/null
++++ b/pkg/sentry/fsimpl/proc/nvproxy_darwin.go
+@@ -0,0 +1,11 @@
++package proc
++
++import (
++	"gvisor.dev/gvisor/pkg/context"
++	"gvisor.dev/gvisor/pkg/sentry/fsimpl/kernfs"
++	"gvisor.dev/gvisor/pkg/sentry/kernel"
++	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
++)
++
++func (*filesystem) addNvproxyFiles(context.Context, *auth.Credentials, *kernel.Kernel, map[string]kernfs.Inode) {
++}
+--- /dev/null
++++ b/pkg/sentry/fsimpl/sys/host_file_darwin.go
+@@ -0,0 +1,11 @@
++package sys
++
++import "golang.org/x/sys/unix"
++
++func hostFileMode(path string) (uint32, error) {
++	var stat unix.Stat_t
++	if err := unix.Lstat(path, &stat); err != nil {
++		return 0, err
++	}
++	return uint32(stat.Mode & unix.S_IFMT), nil
++}
+--- /dev/null
++++ b/pkg/sentry/fsimpl/sys/host_file_linux.go
+@@ -0,0 +1,16 @@
++package sys
++
++import "golang.org/x/sys/unix"
++
++func hostFileMode(path string) (uint32, error) {
++	fd, err := unix.Openat(-1, path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_PATH, 0)
++	if err != nil {
++		return 0, err
++	}
++	defer unix.Close(fd)
++	stat := unix.Stat_t{}
++	if err := unix.Fstat(fd, &stat); err != nil {
++		return 0, err
++	}
++	return stat.Mode & unix.S_IFMT, nil
++}
+--- a/pkg/sentry/fsimpl/sys/pci.go
++++ b/pkg/sentry/fsimpl/sys/pci.go
+@@ -431,19 +431,6 @@
+ 	return pciDeviceNames[len(pciDeviceNames)-1], nil
+ }
+ 
+-func hostFileMode(path string) (uint32, error) {
+-	fd, err := unix.Openat(-1, path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_PATH, 0)
+-	if err != nil {
+-		return 0, err
+-	}
+-	defer unix.Close(fd)
+-	stat := unix.Stat_t{}
+-	if err := unix.Fstat(fd, &stat); err != nil {
+-		return 0, err
+-	}
+-	return stat.Mode & unix.S_IFMT, nil
+-}
+-
+ func hostDirEntries(path string) ([]string, error) {
+ 	fd, err := unix.Openat(-1, path, unix.O_RDONLY|unix.O_NOFOLLOW, 0)
+ 	if err != nil {
+--- /dev/null
++++ b/pkg/sentry/fsutil/mmap_flags_darwin.go
+@@ -0,0 +1,5 @@
++package fsutil
++
++// Treat the requested address as a hint, then let the caller unmap it and
++// return EEXIST when Darwin chooses a different address.
++const mapFixedNoReplace = 0
+--- /dev/null
++++ b/pkg/sentry/fsutil/mmap_flags_linux.go
+@@ -0,0 +1,5 @@
++package fsutil
++
++import "golang.org/x/sys/unix"
++
++const mapFixedNoReplace = unix.MAP_FIXED_NOREPLACE
+--- a/pkg/sentry/fsutil/mmap_precise_file.go
++++ b/pkg/sentry/fsutil/mmap_precise_file.go
+@@ -242,7 +242,7 @@
+ 			uintptr(newRange.Start),
+ 			uintptr(newRange.Length()),
+ 			uintptr(prot),
+-			unix.MAP_SHARED|unix.MAP_FIXED_NOREPLACE,
++			unix.MAP_SHARED|mapFixedNoReplace,
+ 			uintptr(f.fd),
+ 			uintptr(newRange.Start))
+ 		if errno == 0 && uint64(addr) != newRange.Start {
+--- a/pkg/sentry/hostfd/hostfd.go
++++ b/pkg/sentry/hostfd/hostfd.go
+@@ -103,10 +103,10 @@
+ 		if offset == -1 {
+ 			n, _, e = unix.Syscall(unix.SYS_READ, uintptr(fd), dst.Addr(), uintptr(dst.Len()))
+ 		} else {
+-			n, _, e = unix.Syscall6(unix.SYS_PREAD64, uintptr(fd), dst.Addr(), uintptr(dst.Len()), uintptr(offset), 0 /* pos_h */, 0 /* unused */)
++			n, _, e = unix.Syscall6(sysPread64, uintptr(fd), dst.Addr(), uintptr(dst.Len()), uintptr(offset), 0 /* pos_h */, 0 /* unused */)
+ 		}
+ 	} else {
+-		n, e = iovecsReadWrite(unix.SYS_PREADV2, fd, safemem.IovecsFromBlockSeq(dsts), offset, flags)
++		n, e = iovecsReadWrite(sysPreadv2, fd, safemem.IovecsFromBlockSeq(dsts), offset, flags)
+ 		if e != 0 && n > 0 {
+ 			// Some bytes were read before the error. Report the partial
+ 			// read, as Linux does; the error will resurface on the next
+@@ -140,10 +140,10 @@
+ 		if offset == -1 {
+ 			n, _, e = unix.Syscall(unix.SYS_WRITE, uintptr(fd), src.Addr(), uintptr(src.Len()))
+ 		} else {
+-			n, _, e = unix.Syscall6(unix.SYS_PWRITE64, uintptr(fd), src.Addr(), uintptr(src.Len()), uintptr(offset), 0 /* pos_h */, 0 /* unused */)
++			n, _, e = unix.Syscall6(sysPwrite64, uintptr(fd), src.Addr(), uintptr(src.Len()), uintptr(offset), 0 /* pos_h */, 0 /* unused */)
+ 		}
+ 	} else {
+-		n, e = iovecsReadWrite(unix.SYS_PWRITEV2, fd, safemem.IovecsFromBlockSeq(srcs), offset, flags)
++		n, e = iovecsReadWrite(sysPwritev2, fd, safemem.IovecsFromBlockSeq(srcs), offset, flags)
+ 		if e != 0 && n > 0 {
+ 			// Some bytes were written before the error. Report the
+ 			// partial write, as Linux does; the error will resurface on
+--- a/pkg/sentry/hostfd/hostfd_unsafe.go
++++ b/pkg/sentry/hostfd/hostfd_unsafe.go
+@@ -24,38 +24,3 @@
+ 	sizeofIovec  = unsafe.Sizeof(unix.Iovec{})
+ 	sizeofMsghdr = unsafe.Sizeof(unix.Msghdr{})
+ )
+-
+-func iovecsReadWrite(sysno uintptr, fd int32, iovs []unix.Iovec, offset int64, flags uint32) (uintptr, unix.Errno) {
+-	var total uintptr
+-	for start := 0; start < len(iovs); start += MaxReadWriteIov {
+-		last := true
+-		size := len(iovs) - start
+-		if size > MaxReadWriteIov {
+-			last = false
+-			size = MaxReadWriteIov
+-		}
+-		curOff := offset
+-		if offset >= 0 {
+-			curOff = offset + int64(total)
+-		}
+-		cur, _, e := unix.Syscall6(sysno, uintptr(fd), uintptr((unsafe.Pointer)(&iovs[start])), uintptr(size), uintptr(curOff), 0 /* pos_h */, uintptr(flags))
+-		if e != 0 {
+-			return total, e
+-		}
+-		if cur > 0 {
+-			total += cur
+-		}
+-		if last {
+-			break
+-		}
+-		// If this was a short read/write, then break.
+-		var curTotal uint64
+-		for _, iov := range iovs[start : start+size] {
+-			curTotal += iov.Len
+-		}
+-		if uint64(cur) < curTotal {
+-			break
+-		}
+-	}
+-	return total, 0
+-}
+--- /dev/null
++++ b/pkg/sentry/hostfd/iovec_darwin.go
+@@ -0,0 +1,47 @@
++package hostfd
++
++import (
++	"unsafe"
++
++	"golang.org/x/sys/unix"
++)
++
++const (
++	sysPread64  = unix.SYS_PREAD
++	sysPwrite64 = unix.SYS_PWRITE
++	sysPreadv2  = unix.SYS_READV
++	sysPwritev2 = unix.SYS_WRITEV
++)
++
++func iovecsReadWrite(sysno uintptr, fd int32, iovs []unix.Iovec, offset int64, flags uint32) (uintptr, unix.Errno) {
++	if flags != 0 {
++		return 0, unix.EOPNOTSUPP
++	}
++	if len(iovs) == 0 {
++		return 0, 0
++	}
++	if offset == -1 {
++		n, _, err := unix.Syscall(sysno, uintptr(fd), uintptr(unsafe.Pointer(&iovs[0])), uintptr(len(iovs)))
++		return n, err
++	}
++	if sysno == sysPreadv2 {
++		sysno = sysPread64
++	} else {
++		sysno = sysPwrite64
++	}
++	var total uintptr
++	for _, iov := range iovs {
++		n, _, err := unix.Syscall6(sysno, uintptr(fd), uintptr(unsafe.Pointer(iov.Base)), uintptr(iov.Len), uintptr(offset)+total, 0, 0)
++		if err != 0 {
++			return total, err
++		}
++		total += n
++		if n < uintptr(iov.Len) {
++			break
++		}
++	}
++	return total, 0
++}
++
++const MaxReadWriteIov = 1024
++const MaxSendRecvMsgIov = 1024
+--- /dev/null
++++ b/pkg/sentry/hostfd/iovec_linux.go
+@@ -0,0 +1,49 @@
++package hostfd
++
++import (
++	"unsafe"
++
++	"golang.org/x/sys/unix"
++)
++
++const (
++	sysPread64  = unix.SYS_PREAD64
++	sysPwrite64 = unix.SYS_PWRITE64
++	sysPreadv2  = unix.SYS_PREADV2
++	sysPwritev2 = unix.SYS_PWRITEV2
++)
++
++func iovecsReadWrite(sysno uintptr, fd int32, iovs []unix.Iovec, offset int64, flags uint32) (uintptr, unix.Errno) {
++	var total uintptr
++	for start := 0; start < len(iovs); start += MaxReadWriteIov {
++		last := true
++		size := len(iovs) - start
++		if size > MaxReadWriteIov {
++			last = false
++			size = MaxReadWriteIov
++		}
++		curOff := offset
++		if offset >= 0 {
++			curOff = offset + int64(total)
++		}
++		cur, _, e := unix.Syscall6(sysno, uintptr(fd), uintptr((unsafe.Pointer)(&iovs[start])), uintptr(size), uintptr(curOff), 0 /* pos_h */, uintptr(flags))
++		if e != 0 {
++			return total, e
++		}
++		if cur > 0 {
++			total += cur
++		}
++		if last {
++			break
++		}
++		// If this was a short read/write, then break.
++		var curTotal uint64
++		for _, iov := range iovs[start : start+size] {
++			curTotal += iov.Len
++		}
++		if uint64(cur) < curTotal {
++			break
++		}
++	}
++	return total, 0
++}
+--- a/pkg/sentry/hostmm/hostmm.go
++++ b/pkg/sentry/hostmm/hostmm.go
+@@ -22,9 +22,7 @@
+ 	"path"
+ 	"regexp"
+ 
+-	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/eventfd"
+-	"gvisor.dev/gvisor/pkg/hostarch"
+ 	"gvisor.dev/gvisor/pkg/log"
+ )
+ 
+@@ -123,38 +121,3 @@
+ 		<-stopCh
+ 	}, nil
+ }
+-
+-// IMAWorkAroundForMemFile works around IMA by immediately creating a temporary
+-// PROT_EXEC mapping, while the backing file is still small. IMA will ignore
+-// any future mappings.
+-//
+-// The Linux kernel contains an optional feature called "Integrity
+-// Measurement Architecture" (IMA). If IMA is enabled, it will checksum
+-// binaries the first time they are mapped PROT_EXEC. This is bad news for
+-// executable pages mapped from our backing file, which can grow to
+-// terabytes in (sparse) size. If IMA attempts to checksum a file that
+-// large, it will allocate all of the sparse pages and quickly exhaust all
+-// memory.
+-func IMAWorkAroundForMemFile(fd uintptr) {
+-	m, _, errno := unix.Syscall6(
+-		unix.SYS_MMAP,
+-		0,
+-		hostarch.PageSize,
+-		unix.PROT_EXEC,
+-		unix.MAP_SHARED,
+-		fd,
+-		0)
+-	if errno != 0 {
+-		// This isn't fatal (IMA may not even be in use). Log the error, but
+-		// don't return it.
+-		log.Warningf("Failed to pre-map MemoryFile PROT_EXEC: %v", errno)
+-	} else {
+-		if _, _, errno := unix.Syscall(
+-			unix.SYS_MUNMAP,
+-			m,
+-			hostarch.PageSize,
+-			0); errno != 0 {
+-			panic(fmt.Sprintf("failed to unmap PROT_EXEC MemoryFile mapping: %v", errno))
+-		}
+-	}
+-}
+--- /dev/null
++++ b/pkg/sentry/hostmm/ima_darwin.go
+@@ -0,0 +1,4 @@
++package hostmm
++
++// IMAWorkAroundForMemFile is specific to the Linux integrity subsystem.
++func IMAWorkAroundForMemFile(uintptr) {}
+--- /dev/null
++++ b/pkg/sentry/hostmm/ima_linux.go
+@@ -0,0 +1,43 @@
++package hostmm
++
++import (
++	"fmt"
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/log"
++)
++
++// IMAWorkAroundForMemFile works around IMA by immediately creating a temporary
++// PROT_EXEC mapping, while the backing file is still small. IMA will ignore
++// any future mappings.
++//
++// The Linux kernel contains an optional feature called "Integrity
++// Measurement Architecture" (IMA). If IMA is enabled, it will checksum
++// binaries the first time they are mapped PROT_EXEC. This is bad news for
++// executable pages mapped from our backing file, which can grow to
++// terabytes in (sparse) size. If IMA attempts to checksum a file that
++// large, it will allocate all of the sparse pages and quickly exhaust all
++// memory.
++func IMAWorkAroundForMemFile(fd uintptr) {
++	m, _, errno := unix.Syscall6(
++		unix.SYS_MMAP,
++		0,
++		hostarch.PageSize,
++		unix.PROT_EXEC,
++		unix.MAP_SHARED,
++		fd,
++		0)
++	if errno != 0 {
++		// This isn't fatal (IMA may not even be in use). Log the error, but
++		// don't return it.
++		log.Warningf("Failed to pre-map MemoryFile PROT_EXEC: %v", errno)
++	} else {
++		if _, _, errno := unix.Syscall(
++			unix.SYS_MUNMAP,
++			m,
++			hostarch.PageSize,
++			0); errno != 0 {
++			panic(fmt.Sprintf("failed to unmap PROT_EXEC MemoryFile mapping: %v", errno))
++		}
++	}
++}
+--- a/pkg/sentry/hostmm/membarrier.go
++++ b/pkg/sentry/hostmm/membarrier.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package hostmm
+ 
+--- /dev/null
++++ b/pkg/sentry/hostmm/membarrier_darwin.go
+@@ -0,0 +1,17 @@
++package hostmm
++
++import "golang.org/x/sys/unix"
++
++type HostMemBarrier struct{}
++
++func (HostMemBarrier) HaveGlobalMemoryBarrier() bool  { return false }
++func (HostMemBarrier) HaveProcessMemoryBarrier() bool { return false }
++func (HostMemBarrier) GlobalMemoryBarrier() error     { return unix.ENOSYS }
++func (HostMemBarrier) ProcessMemoryBarrier() error    { return unix.ENOSYS }
++
++func Probe(bool) <-chan HostMemBarrier {
++	barrier := make(chan HostMemBarrier, 1)
++	barrier <- HostMemBarrier{}
++	close(barrier)
++	return barrier
++}
+--- a/pkg/sentry/hostmm/mseal_unsafe.go
++++ b/pkg/sentry/hostmm/mseal_unsafe.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package hostmm
+ 
+--- /dev/null
++++ b/pkg/sentry/pgalloc/memory_darwin.go
+@@ -0,0 +1,26 @@
++package pgalloc
++
++import (
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/safemem"
++	"gvisor.dev/gvisor/pkg/sentry/memmap"
++)
++
++func (*MemoryFile) madviseChunkMapping(uintptr, uintptr, bool) {}
++func tryPopulateMadv(safemem.Block) bool                       { return false }
++
++func (f *MemoryFile) commitFile(fr memmap.FileRange) error {
++	// The caller allocates zeroed pages. Touch the mapping to back
++	// the range before reporting it as committed.
++	if !f.manuallyZero(fr) {
++		return unix.EOPNOTSUPP
++	}
++	return nil
++}
++
++func (f *MemoryFile) decommitFile(fr memmap.FileRange) error {
++	// fpunchhole_t shares fstore_t's initial flags, reserved word,
++	// offset and length. The trailing fstore_t field is unused.
++	hole := unix.Fstore_t{Offset: int64(fr.Start), Length: int64(fr.Length())}
++	return unix.FcntlFstore(f.file.Fd(), unix.F_PUNCHHOLE, &hole)
++}
+--- /dev/null
++++ b/pkg/sentry/pgalloc/memory_linux.go
+@@ -0,0 +1,74 @@
++package pgalloc
++
++import (
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/log"
++	"gvisor.dev/gvisor/pkg/safemem"
++	"gvisor.dev/gvisor/pkg/sentry/memmap"
++)
++
++func (f *MemoryFile) madviseChunkMapping(addr, len uintptr, huge bool) {
++	if huge {
++		if f.opts.AdviseHugepage {
++			_, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, len, unix.MADV_HUGEPAGE)
++			if errno != 0 {
++				// Log this failure but continue.
++				log.Warningf("PERF: madvise(%#x, %d, MADV_HUGEPAGE) failed: %s", addr, len, errno)
++			}
++		}
++	} else {
++		if f.opts.AdviseNoHugepage {
++			_, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, len, unix.MADV_NOHUGEPAGE)
++			if errno != 0 {
++				// Log this failure but continue.
++				log.Warningf("madvise(%#x, %d, MADV_NOHUGEPAGE) failed: %s", addr, len, errno)
++			}
++		}
++	}
++}
++
++func tryPopulateMadv(b safemem.Block) bool {
++	if madvPopulateWriteDisabled.Load() != 0 {
++		return false
++	}
++	// Only call madvise(MADV_POPULATE_WRITE) if >=2 pages are being populated.
++	// 1 syscall overhead >= 1 page fault overhead. This is because syscalls are
++	// susceptible to additional overheads like seccomp-bpf filters and auditing.
++	if b.Len() <= int(hostarch.PageSize) {
++		return true
++	}
++	_, _, errno := unix.Syscall(unix.SYS_MADVISE, b.Addr(), uintptr(b.Len()), unix.MADV_POPULATE_WRITE)
++	if errno != 0 {
++		if errno == unix.EINVAL {
++			// EINVAL is expected if MADV_POPULATE_WRITE is not supported (Linux <5.14).
++			log.Infof("PERF: Disabling pgalloc.MemoryFile.AllocateAndFill pre-population by MADV_POPULATE_WRITE: madvise failed: %s", errno)
++		} else {
++			log.Warningf("PERF: Disabling pgalloc.MemoryFile.AllocateAndFill pre-population by MADV_POPULATE_WRITE: madvise failed: %s", errno)
++		}
++		madvPopulateWriteDisabled.Store(1)
++		return false
++	}
++	return true
++}
++
++func (f *MemoryFile) commitFile(fr memmap.FileRange) error {
++	// "The default operation (i.e., mode is zero) of fallocate() allocates the
++	// disk space within the range specified by offset and len." - fallocate(2)
++	return unix.Fallocate(
++		int(f.file.Fd()),
++		0, // mode
++		int64(fr.Start),
++		int64(fr.Length()))
++}
++
++func (f *MemoryFile) decommitFile(fr memmap.FileRange) error {
++	// "After a successful call, subsequent reads from this range will
++	// return zeroes. The FALLOC_FL_PUNCH_HOLE flag must be ORed with
++	// FALLOC_FL_KEEP_SIZE in mode ..." - fallocate(2)
++	return unix.Fallocate(
++		int(f.file.Fd()),
++		unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE,
++		int64(fr.Start),
++		int64(fr.Length()))
++}
+--- a/pkg/sentry/pgalloc/pgalloc.go
++++ b/pkg/sentry/pgalloc/pgalloc.go
+@@ -38,6 +38,7 @@
+ 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+ 	"gvisor.dev/gvisor/pkg/hostarch"
+ 	"gvisor.dev/gvisor/pkg/log"
++	"gvisor.dev/gvisor/pkg/memutil"
+ 	"gvisor.dev/gvisor/pkg/safemem"
+ 	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
+ 	"gvisor.dev/gvisor/pkg/sentry/hostmm"
+@@ -960,16 +961,10 @@
+ 		if err := f.file.Truncate(int64(newFileSize)); err != nil {
+ 			return err
+ 		}
+-		m, _, errno := unix.Syscall6(
+-			unix.SYS_MMAP,
+-			0,
+-			uintptr(incFileSize),
+-			unix.PROT_READ|unix.PROT_WRITE,
+-			unix.MAP_SHARED,
+-			f.file.Fd(),
+-			uintptr(oldFileSize))
+-		if errno != 0 {
+-			return errno
++		m, err := memutil.MapFile(0, uintptr(incFileSize), unix.PROT_READ|unix.PROT_WRITE,
++			unix.MAP_SHARED, f.file.Fd(), uintptr(oldFileSize))
++		if err != nil {
++			return err
+ 		}
+ 		mapStart = m
+ 		f.madviseChunkMapping(mapStart, uintptr(incFileSize), alloc.huge)
+@@ -997,55 +992,11 @@
+ 	return nil
+ }
+ 
+-func (f *MemoryFile) madviseChunkMapping(addr, len uintptr, huge bool) {
+-	if huge {
+-		if f.opts.AdviseHugepage {
+-			_, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, len, unix.MADV_HUGEPAGE)
+-			if errno != 0 {
+-				// Log this failure but continue.
+-				log.Warningf("PERF: madvise(%#x, %d, MADV_HUGEPAGE) failed: %s", addr, len, errno)
+-			}
+-		}
+-	} else {
+-		if f.opts.AdviseNoHugepage {
+-			_, _, errno := unix.Syscall(unix.SYS_MADVISE, addr, len, unix.MADV_NOHUGEPAGE)
+-			if errno != 0 {
+-				// Log this failure but continue.
+-				log.Warningf("madvise(%#x, %d, MADV_NOHUGEPAGE) failed: %s", addr, len, errno)
+-			}
+-		}
+-	}
+-}
+-
+ var mlockDisabled atomicbitops.Uint32
+ var madvPopulateWriteDisabled atomicbitops.Uint32
+ 
+ func canPopulate() bool {
+ 	return mlockDisabled.Load() == 0 || madvPopulateWriteDisabled.Load() == 0
+-}
+-
+-func tryPopulateMadv(b safemem.Block) bool {
+-	if madvPopulateWriteDisabled.Load() != 0 {
+-		return false
+-	}
+-	// Only call madvise(MADV_POPULATE_WRITE) if >=2 pages are being populated.
+-	// 1 syscall overhead >= 1 page fault overhead. This is because syscalls are
+-	// susceptible to additional overheads like seccomp-bpf filters and auditing.
+-	if b.Len() <= int(hostarch.PageSize) {
+-		return true
+-	}
+-	_, _, errno := unix.Syscall(unix.SYS_MADVISE, b.Addr(), uintptr(b.Len()), unix.MADV_POPULATE_WRITE)
+-	if errno != 0 {
+-		if errno == unix.EINVAL {
+-			// EINVAL is expected if MADV_POPULATE_WRITE is not supported (Linux <5.14).
+-			log.Infof("PERF: Disabling pgalloc.MemoryFile.AllocateAndFill pre-population by MADV_POPULATE_WRITE: madvise failed: %s", errno)
+-		} else {
+-			log.Warningf("PERF: Disabling pgalloc.MemoryFile.AllocateAndFill pre-population by MADV_POPULATE_WRITE: madvise failed: %s", errno)
+-		}
+-		madvPopulateWriteDisabled.Store(1)
+-		return false
+-	}
+-	return true
+ }
+ 
+ func tryPopulateMlock(b safemem.Block) bool {
+@@ -1137,27 +1088,6 @@
+ 		ma.commitSeq = f.commitSeq
+ 		return true
+ 	})
+-}
+-
+-func (f *MemoryFile) commitFile(fr memmap.FileRange) error {
+-	// "The default operation (i.e., mode is zero) of fallocate() allocates the
+-	// disk space within the range specified by offset and len." - fallocate(2)
+-	return unix.Fallocate(
+-		int(f.file.Fd()),
+-		0, // mode
+-		int64(fr.Start),
+-		int64(fr.Length()))
+-}
+-
+-func (f *MemoryFile) decommitFile(fr memmap.FileRange) error {
+-	// "After a successful call, subsequent reads from this range will
+-	// return zeroes. The FALLOC_FL_PUNCH_HOLE flag must be ORed with
+-	// FALLOC_FL_KEEP_SIZE in mode ..." - fallocate(2)
+-	return unix.Fallocate(
+-		int(f.file.Fd()),
+-		unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE,
+-		int64(fr.Start),
+-		int64(fr.Length()))
+ }
+ 
+ // manuallyZero zeroes the pages in fr through f's mappings. It returns false if
+--- a/pkg/sentry/socket/netstack/netstack.go
++++ b/pkg/sentry/socket/netstack/netstack.go
+@@ -876,7 +876,7 @@
+ 	switch err := s.Endpoint.Connect(addr); err.(type) {
+ 	case *tcpip.ErrConnectStarted, *tcpip.ErrAlreadyConnecting:
+ 	case *tcpip.ErrNoPortAvailable:
+-		if (s.family == unix.AF_INET || s.family == unix.AF_INET6) && s.skType == linux.SOCK_STREAM {
++		if (s.family == linux.AF_INET || s.family == linux.AF_INET6) && s.skType == linux.SOCK_STREAM {
+ 			// TCP unlike UDP returns EADDRNOTAVAIL when it can't
+ 			// find an available local ephemeral port.
+ 			return syserr.ErrAddressNotAvailable
+@@ -1056,7 +1056,7 @@
+ 		return &optP, nil
+ 
+ 	case linux.SO_PEERCRED:
+-		if family != linux.AF_UNIX || outLen < unix.SizeofUcred {
++		if family != linux.AF_UNIX || outLen < linux.SizeOfControlMessageCredentials {
+ 			return nil, syserr.ErrInvalidArgument
+ 		}
+ 		return s.GetPeerCreds(t)
+--- a/pkg/sentry/socket/socket.go
++++ b/pkg/sentry/socket/socket.go
+@@ -22,7 +22,6 @@
+ 	"net/netip"
+ 	"time"
+ 
+-	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/abi/linux"
+ 	"gvisor.dev/gvisor/pkg/atomicbitops"
+ 	"gvisor.dev/gvisor/pkg/context"
+@@ -424,15 +423,15 @@
+ func UnmarshalSockAddr(family int, data []byte) linux.SockAddr {
+ 	var addr linux.SockAddr
+ 	switch family {
+-	case unix.AF_INET:
++	case linux.AF_INET:
+ 		addr = &linux.SockAddrInet{}
+-	case unix.AF_INET6:
++	case linux.AF_INET6:
+ 		addr = &linux.SockAddrInet6{}
+-	case unix.AF_UNIX:
++	case linux.AF_UNIX:
+ 		addr = &linux.SockAddrUnix{}
+-	case unix.AF_NETLINK:
++	case linux.AF_NETLINK:
+ 		addr = &linux.SockAddrNetlink{}
+-	case unix.AF_PACKET:
++	case linux.AF_PACKET:
+ 		addr = &linux.SockAddrLink{}
+ 	default:
+ 		panic(fmt.Sprintf("Unsupported socket family %v", family))
+--- a/pkg/sentry/socket/unix/transport/host.go
++++ b/pkg/sentry/socket/unix/transport/host.go
+@@ -113,7 +113,7 @@
+ 		return nil
+ 	}
+ 
+-	family, err := unix.GetsockoptInt(c.fd, unix.SOL_SOCKET, unix.SO_DOMAIN)
++	family, err := socketDomain(c.fd)
+ 	if err != nil {
+ 		return syserr.FromError(err)
+ 	}
+@@ -137,7 +137,7 @@
+ 		return syserr.FromError(err)
+ 	}
+ 
+-	passcred, err := unix.GetsockoptInt(c.fd, unix.SOL_SOCKET, unix.SO_PASSCRED)
++	passcred, err := socketPassCred(c.fd)
+ 	if err != nil {
+ 		return syserr.FromError(err)
+ 	}
+--- /dev/null
++++ b/pkg/sentry/socket/unix/transport/host_darwin.go
+@@ -0,0 +1,17 @@
++package transport
++
++import "golang.org/x/sys/unix"
++
++func socketDomain(fd int) (int, error) {
++	addr, err := unix.Getsockname(fd)
++	if err != nil {
++		return 0, err
++	}
++	if _, ok := addr.(*unix.SockaddrUnix); ok {
++		return unix.AF_UNIX, nil
++	}
++	return unix.AF_UNSPEC, nil
++}
++
++func socketPassCred(int) (int, error)               { return 0, nil }
++func fillSocketCredentials(int, *unix.Msghdr) error { return unix.EOPNOTSUPP }
+--- /dev/null
++++ b/pkg/sentry/socket/unix/transport/host_linux.go
+@@ -0,0 +1,50 @@
++package transport
++
++import (
++	"time"
++	"unsafe"
++
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/log"
++)
++
++var usingRootCredsLogger = log.BasicRateLimitedLogger(time.Minute)
++
++func socketDomain(fd int) (int, error) {
++	return unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_DOMAIN)
++}
++
++func socketPassCred(fd int) (int, error) {
++	return unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PASSCRED)
++}
++
++func fillSocketCredentials(fd int, msg *unix.Msghdr) error {
++	// We can't pass arbitrary application credentials to the host. Pass the
++	// sentry's credentials instead.
++	cmsgSlice := make([]byte, unix.CmsgSpace(unix.SizeofUcred))
++	cmsg := (*unix.Cmsghdr)(unsafe.Pointer(&cmsgSlice[0]))
++	cmsg.Level = unix.SOL_SOCKET
++	cmsg.Type = unix.SCM_CREDENTIALS
++	cmsgLen := unix.CmsgLen(unix.SizeofUcred)
++	cmsg.SetLen(cmsgLen)
++	cmsgData := (*unix.Ucred)(unsafe.Pointer(&cmsgSlice[unix.CmsgLen(0)]))
++	// Collect owner information for fd. Gete(uid|gid) are forbidden by the
++	// sentry's seccomp filters.
++	s := unix.Stat_t{}
++	if err := unix.Fstat(fd, &s); err != nil {
++		return err
++	}
++	if s.Uid == 0 || s.Gid == 0 {
++		usingRootCredsLogger.Warningf("gVisor does not support setting UID or GID to root in SCM credentials sent from the sentry")
++		return unix.EINVAL
++	}
++	pid, _, err := unix.RawSyscall(unix.SYS_GETPID, 0, 0, 0)
++	if err != 0 {
++		return err
++	}
++	*cmsgData = unix.Ucred{Pid: int32(pid), Uid: s.Uid, Gid: s.Gid}
++
++	msg.Control = &cmsgSlice[0]
++	msg.SetControllen(cmsgLen)
++	return nil
++}
+--- a/pkg/sentry/socket/unix/transport/host_unsafe.go
++++ b/pkg/sentry/socket/unix/transport/host_unsafe.go
+@@ -15,14 +15,10 @@
+ package transport
+ 
+ import (
+-	"time"
+ 	"unsafe"
+ 
+ 	"golang.org/x/sys/unix"
+-	"gvisor.dev/gvisor/pkg/log"
+ )
+-
+-var usingRootCredsLogger = log.BasicRateLimitedLogger(time.Minute)
+ 
+ // fdReadVec receives from fd to bufs.
+ //
+@@ -45,12 +41,12 @@
+ 	var msg unix.Msghdr
+ 	if len(control) != 0 {
+ 		msg.Control = &control[0]
+-		msg.Controllen = uint64(len(control))
++		msg.SetControllen(len(control))
+ 	}
+ 
+ 	if len(iovecs) != 0 {
+ 		msg.Iov = &iovecs[0]
+-		msg.Iovlen = uint64(len(iovecs))
++		msg.SetIovlen(len(iovecs))
+ 	}
+ 
+ 	rawN, _, e := unix.RawSyscall(unix.SYS_RECVMSG, uintptr(fd), uintptr(unsafe.Pointer(&msg)), flags)
+@@ -68,10 +64,10 @@
+ 	controlTrunc = msg.Flags&unix.MSG_CTRUNC == unix.MSG_CTRUNC
+ 
+ 	if n > length {
+-		return length, n, msg.Controllen, controlTrunc, nil
++		return length, n, uint64(msg.Controllen), controlTrunc, nil
+ 	}
+ 
+-	return n, n, msg.Controllen, controlTrunc, nil
++	return n, n, uint64(msg.Controllen), controlTrunc, nil
+ }
+ 
+ // fdWriteVec sends from bufs to fd.
+@@ -93,37 +89,13 @@
+ 	var msg unix.Msghdr
+ 	if len(iovecs) > 0 {
+ 		msg.Iov = &iovecs[0]
+-		msg.Iovlen = uint64(len(iovecs))
++		msg.SetIovlen(len(iovecs))
+ 	}
+ 
+ 	if creds {
+-		// We can't pass arbitrary application credentials to the host. Pass the
+-		// sentry's credentials instead.
+-		cmsgSlice := make([]byte, unix.CmsgSpace(unix.SizeofUcred))
+-		cmsg := (*unix.Cmsghdr)(unsafe.Pointer(&cmsgSlice[0]))
+-		cmsg.Level = unix.SOL_SOCKET
+-		cmsg.Type = unix.SCM_CREDENTIALS
+-		cmsgLen := unix.CmsgLen(unix.SizeofUcred)
+-		cmsg.SetLen(cmsgLen)
+-		cmsgData := (*unix.Ucred)(unsafe.Pointer(&cmsgSlice[unix.CmsgLen(0)]))
+-		// Collect owner information for fd. Gete(uid|gid) are forbidden by the
+-		// sentry's seccomp filters.
+-		s := unix.Stat_t{}
+-		if err := unix.Fstat(fd, &s); err != nil {
++		if err := fillSocketCredentials(fd, &msg); err != nil {
+ 			return 0, length, err
+ 		}
+-		if s.Uid == 0 || s.Gid == 0 {
+-			usingRootCredsLogger.Warningf("gVisor does not support setting UID or GID to root in SCM credentials sent from the sentry")
+-			return 0, length, unix.EINVAL
+-		}
+-		pid, _, err := unix.RawSyscall(unix.SYS_GETPID, 0, 0, 0)
+-		if err != 0 {
+-			return 0, length, err
+-		}
+-		*cmsgData = unix.Ucred{Pid: int32(pid), Uid: s.Uid, Gid: s.Gid}
+-
+-		msg.Control = &cmsgSlice[0]
+-		msg.SetControllen(cmsgLen)
+ 	}
+ 
+ 	n, _, e := unix.RawSyscall(unix.SYS_SENDMSG, uintptr(fd), uintptr(unsafe.Pointer(&msg)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
+--- a/pkg/sentry/socket/unix/unix.go
++++ b/pkg/sentry/socket/unix/unix.go
+@@ -798,7 +798,7 @@
+ 		if !wantCreds {
+ 			msgFlags |= linux.MSG_CTRUNC
+ 		}
+-		credLen := unix.CmsgSpace(unix.SizeofUcred)
++		credLen := unix.CmsgSpace(linux.SizeOfControlMessageCredentials)
+ 		rightsLen -= credLen
+ 	}
+ 	// FDs are 32 bit (4 byte) ints.
+--- a/pkg/sentry/state/stateio/fdwriter.go
++++ b/pkg/sentry/state/stateio/fdwriter.go
+@@ -111,7 +111,7 @@
+ 		log.Warningf("PERF: stateio.FDWriter: failed to get file status flags for FD %d: %v; falling back to serial aio.GoQueue", fd, err)
+ 		// leave direct false
+ 	} else {
+-		direct = (statusFlags & unix.O_DIRECT) != 0
++		direct = (statusFlags & oDirect) != 0
+ 	}
+ 	if direct && !directWrites {
+ 		_ = unix.Close(int(fd))
+--- /dev/null
++++ b/pkg/sentry/state/stateio/flags_darwin.go
+@@ -0,0 +1,3 @@
++package stateio
++
++const oDirect = 0
+--- /dev/null
++++ b/pkg/sentry/state/stateio/flags_linux.go
+@@ -0,0 +1,5 @@
++package stateio
++
++import "golang.org/x/sys/unix"
++
++const oDirect = unix.O_DIRECT
+--- a/pkg/sentry/time/vdso.go
++++ b/pkg/sentry/time/vdso.go
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++//go:build linux
+ 
+ package time
+ 
+--- a/pkg/sentry/time/vdso_asm_impl_amd64.s
++++ b/pkg/sentry/time/vdso_asm_impl_amd64.s
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-//go:build amd64
++//go:build linux && amd64
+ 
+ #include "textflag.h"
+ 
+--- a/pkg/sentry/time/vdso_asm_impl_arm64.s
++++ b/pkg/sentry/time/vdso_asm_impl_arm64.s
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-//go:build arm64
++//go:build linux && arm64
+ 
+ #include "textflag.h"
+ 
+--- /dev/null
++++ b/pkg/sentry/time/vdso_darwin.go
+@@ -0,0 +1,21 @@
++package time
++
++import "golang.org/x/sys/unix"
++
++func vdsoClockGettime(clockid ClockID, ts *unix.Timespec) int {
++	var hostClock int32
++	switch clockid {
++	case Realtime:
++		hostClock = unix.CLOCK_REALTIME
++	case Monotonic:
++		hostClock = unix.CLOCK_MONOTONIC
++	case MonotonicRaw:
++		hostClock = unix.CLOCK_MONOTONIC_RAW
++	default:
++		return -int(unix.EINVAL)
++	}
++	if err := unix.ClockGettime(hostClock, ts); err != nil {
++		return -int(err.(unix.Errno))
++	}
++	return 0
++}
+--- a/pkg/sentry/usage/memory.go
++++ b/pkg/sentry/usage/memory.go
+@@ -263,17 +263,9 @@
+ func Init() error {
+ 	initOnce.Do(func() {
+ 		initErr = func() error {
+-			const name = "memory-usage"
+-			fd, err := memutil.CreateMemFD(name, unix.MFD_ALLOW_SEALING)
++			file, err := newUsageFile()
+ 			if err != nil {
+-				return fmt.Errorf("error creating usage file: %v", err)
+-			}
+-			file := os.NewFile(uintptr(fd), name)
+-			if err := file.Truncate(int64(RTMemoryStatsSize)); err != nil {
+-				return fmt.Errorf("error truncating usage file: %v", err)
+-			}
+-			if _, err := unix.FcntlInt(file.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_SEAL); err != nil {
+-				return fmt.Errorf("cannot seal usage file: %w", err)
++				return err
+ 			}
+ 			// Note: We rely on the returned page being initially zeroed. This will
+ 			// always be the case for a newly mapped page from /dev/shm. If we obtain
+--- /dev/null
++++ b/pkg/sentry/usage/memory_file_darwin.go
+@@ -0,0 +1,20 @@
++package usage
++
++import (
++	"os"
++
++	"gvisor.dev/gvisor/pkg/memutil"
++)
++
++func newUsageFile() (*os.File, error) {
++	fd, err := memutil.CreateMemFD("memory-usage", 0)
++	if err != nil {
++		return nil, err
++	}
++	file := os.NewFile(uintptr(fd), "memory-usage")
++	if err := file.Truncate(int64(RTMemoryStatsSize)); err != nil {
++		file.Close()
++		return nil, err
++	}
++	return file, nil
++}
+--- /dev/null
++++ b/pkg/sentry/usage/memory_file_linux.go
+@@ -0,0 +1,25 @@
++package usage
++
++import (
++	"fmt"
++	"os"
++
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/memutil"
++)
++
++func newUsageFile() (*os.File, error) {
++	const name = "memory-usage"
++	fd, err := memutil.CreateMemFD(name, unix.MFD_ALLOW_SEALING)
++	if err != nil {
++		return nil, fmt.Errorf("error creating usage file: %v", err)
++	}
++	file := os.NewFile(uintptr(fd), name)
++	if err := file.Truncate(int64(RTMemoryStatsSize)); err != nil {
++		return nil, fmt.Errorf("error truncating usage file: %v", err)
++	}
++	if _, err := unix.FcntlInt(file.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_SEAL); err != nil {
++		return nil, fmt.Errorf("cannot seal usage file: %w", err)
++	}
++	return file, nil
++}
+--- a/pkg/sighandling/sighandling_darwin.go
++++ b/pkg/sighandling/sighandling_darwin.go
+@@ -1,40 +1,44 @@
+-// Copyright 2021 The gVisor Authors.
+-//
+-// Licensed under the Apache License, Version 2.0 (the "License");
+-// you may not use this file except in compliance with the License.
+-// You may obtain a copy of the License at
+-//
+-//     http://www.apache.org/licenses/LICENSE-2.0
+-//
+-// Unless required by applicable law or agreed to in writing, software
+-// distributed under the License is distributed on an "AS IS" BASIS,
+-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+-// See the License for the specific language governing permissions and
+-// limitations under the License.
+-
+-//go:build darwin
+-// +build darwin
++// Copyright 2018 The gVisor Authors.
++// Licensed under the Apache License, Version 2.0.
+ 
+ package sighandling
+ 
+ import (
+-	"errors"
++	"fmt"
+ 
++	"github.com/ebitengine/purego"
+ 	"golang.org/x/sys/unix"
+ )
+ 
+-// IgnoreChildStop sets the SA_NOCLDSTOP flag, causing child processes to not
+-// generate SIGCHLD when they stop.
+-func IgnoreChildStop() error {
+-	return errors.New("IgnoreChildStop not supported on Darwin")
++type sigaction struct {
++	handler uintptr
++	mask    uint32
++	flags   int32
+ }
+ 
+-// ReplaceSignalHandler replaces the existing signal handler for the provided
+-// signal with the function pointer at `handler`. This bypasses the Go runtime
+-// signal handlers, and should only be used for low-level signal handlers where
+-// use of signal.Notify is not appropriate.
+-//
+-// It stores the value of the previously set handler in previous.
++func IgnoreChildStop() error {
++	return unix.ENOSYS
++}
++
+ func ReplaceSignalHandler(sig unix.Signal, handler uintptr, previous *uintptr) error {
+-	return errors.New("ReplaceSignalHandler not supported on Darwin")
++	fn, err := purego.Dlsym(purego.RTLD_DEFAULT, "sigaction")
++	if err != nil {
++		return err
++	}
++	var setAction func(int32, *sigaction, *sigaction) int32
++	purego.RegisterFunc(&setAction, fn)
++	var old sigaction
++	if setAction(int32(sig), nil, &old) != 0 {
++		return fmt.Errorf("sigaction: cannot read action for %s", sig)
++	}
++	const saSiginfo = 0x0040
++	if old.handler <= 1 || old.flags&saSiginfo == 0 {
++		return fmt.Errorf("sigaction: missing three-argument handler for %s", sig)
++	}
++	*previous = old.handler
++	old.handler = handler
++	if setAction(int32(sig), &old, nil) != 0 {
++		return fmt.Errorf("sigaction: cannot install action for %s", sig)
++	}
++	return nil
+ }
+--- /dev/null
++++ b/pkg/unet/socket_darwin.go
+@@ -0,0 +1,26 @@
++package unet
++
++import "golang.org/x/sys/unix"
++
++func newSocket(packet bool) (int, error) {
++	if packet {
++		return -1, unix.EPROTONOSUPPORT
++	}
++	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
++	if err == nil {
++		unix.CloseOnExec(fd)
++	}
++	return fd, err
++}
++
++func newSocketPair(packet bool) ([2]int, error) {
++	if packet {
++		return [2]int{}, unix.EPROTONOSUPPORT
++	}
++	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
++	if err == nil {
++		unix.CloseOnExec(fds[0])
++		unix.CloseOnExec(fds[1])
++	}
++	return fds, err
++}
+--- /dev/null
++++ b/pkg/unet/socket_linux.go
+@@ -0,0 +1,11 @@
++package unet
++
++import "golang.org/x/sys/unix"
++
++func newSocket(packet bool) (int, error) {
++	return unix.Socket(unix.AF_UNIX, socketType(packet)|unix.SOCK_CLOEXEC, 0)
++}
++
++func newSocketPair(packet bool) ([2]int, error) {
++	return unix.Socketpair(unix.AF_UNIX, socketType(packet)|unix.SOCK_CLOEXEC, 0)
++}
+--- a/pkg/unet/unet.go
++++ b/pkg/unet/unet.go
+@@ -48,7 +48,7 @@
+ // socket creates a new host socket.
+ func socket(packet bool) (int, error) {
+ 	// Make a new socket.
+-	fd, err := unix.Socket(unix.AF_UNIX, socketType(packet)|unix.SOCK_CLOEXEC, 0)
++	fd, err := newSocket(packet)
+ 	if err != nil {
+ 		return 0, err
+ 	}
+@@ -190,7 +190,7 @@
+ // SocketPair creates a pair of connected sockets.
+ func SocketPair(packet bool) (*Socket, *Socket, error) {
+ 	// Make a new pair.
+-	fds, err := unix.Socketpair(unix.AF_UNIX, socketType(packet)|unix.SOCK_CLOEXEC, 0)
++	fds, err := newSocketPair(packet)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+--- a/pkg/unet/unet_unsafe.go
++++ b/pkg/unet/unet_unsafe.go
+@@ -50,11 +50,11 @@
+ 			events[0].Events = unix.POLLOUT
+ 		}
+ 
+-		_, _, e := unix.Syscall6(unix.SYS_PPOLL, uintptr(unsafe.Pointer(&events[0])), 2, 0, 0, 0, 0)
++		_, e := unix.Poll(events, -1)
+ 		if e == unix.EINTR {
+ 			continue
+ 		}
+-		if e != 0 {
++		if e != nil {
+ 			return e
+ 		}
+ 
+@@ -101,12 +101,12 @@
+ 
+ 	if len(r.ControlMessage) != 0 {
+ 		msg.Control = &r.ControlMessage[0]
+-		msg.Controllen = uint64(len(r.ControlMessage))
++		msg.SetControllen(len(r.ControlMessage))
+ 	}
+ 
+ 	if len(iovecs) != 0 {
+ 		msg.Iov = &iovecs[0]
+-		msg.Iovlen = uint64(len(iovecs))
++		msg.SetIovlen(len(iovecs))
+ 	}
+ 
+ 	// n is the bytes received.
+@@ -150,7 +150,7 @@
+ 
+ 	r.socket.gate.Leave()
+ 
+-	if msg.Controllen < uint64(len(r.ControlMessage)) {
++	if int(msg.Controllen) < len(r.ControlMessage) {
+ 		r.ControlMessage = r.ControlMessage[:msg.Controllen]
+ 	}
+ 
+@@ -197,12 +197,12 @@
+ 
+ 	if len(w.ControlMessage) != 0 {
+ 		msg.Control = &w.ControlMessage[0]
+-		msg.Controllen = uint64(len(w.ControlMessage))
++		msg.SetControllen(len(w.ControlMessage))
+ 	}
+ 
+ 	if len(iovecs) > 0 {
+ 		msg.Iov = &iovecs[0]
+-		msg.Iovlen = uint64(len(iovecs))
++		msg.SetIovlen(len(iovecs))
+ 	}
+ 
+ 	fd, ok := w.socket.enterFD()

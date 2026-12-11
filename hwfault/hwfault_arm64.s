@@ -1,13 +1,20 @@
 #include "textflag.h"
 
-// Offsets in the kernel's siginfo and arm64 ucontext.
+// Offsets in siginfo and the arm64 machine context.
 #define SI_CODE 8
+#ifdef GOOS_darwin
+#define SI_ADDR 24
+#define UC_MCONTEXT 48
+#define UC_REGS 16
+#define UC_PC 272
+#define SIGBUS 10
+#else
 #define SI_ADDR 16
 #define UC_REGS 184 // uc_mcontext.regs[0]
 #define UC_PC 440   // uc_mcontext.pc
-
 #define SYS_rt_sigaction 134
 #define SIGBUS 7
+#endif
 
 // func trampAddr() uintptr
 TEXT ·trampAddr(SB), NOSPLIT, $0-8
@@ -16,16 +23,23 @@ TEXT ·trampAddr(SB), NOSPLIT, $0-8
 	RET
 
 // faultTramp is the SIGSEGV and SIGBUS handler: R0 = signal, R1 = siginfo, R2 =
-// ucontext, LR = the kernel's sigreturn trampoline. It uses only R3-R15 so
+// ucontext, LR = the sigreturn trampoline. It uses only R3-R16 so
 // that chaining can tail-branch to the previous handler with the
 // arguments and LR intact.
 TEXT ·faultTramp(SB), NOSPLIT|NOFRAME, $0
-	// Only faults the kernel raised (si_code > 0); kill/tgkill of SIGSEGV
-	// goes to the previous handler.
+	// Forward explicitly sent signals to the previous handler.
 	MOVW	SI_CODE(R1), R3
 	CMPW	$0, R3
 	BLE	chain
-	MOVD	UC_PC(R2), R3
+#ifdef GOOS_darwin
+	CMPW	$3, R3 // SEGV_* and BUS_* hardware fault codes
+	BHI	chain
+	MOVD	UC_MCONTEXT(R2), R16
+	CBZ	R16, chain
+#else
+	MOVD	R2, R16
+#endif
+	MOVD	UC_PC(R16), R3
 	// Directory lookup: top[pc>>30], then leaf[(pc>>12)&(1<<18-1)].
 	LSR	$30, R3, R4
 	CMP	$(1<<18), R4
@@ -71,8 +85,8 @@ search:
 	MOVD	8(R6), R15
 	ADD	$(UC_REGS/8), R15, R15
 	MOVD	SI_ADDR(R1), R4
-	MOVD	R4, (R2)(R15<<3)
-	MOVD	R14, UC_PC(R2)
+	MOVD	R4, (R16)(R15<<3)
+	MOVD	R14, UC_PC(R16)
 	RET
 below:
 	MOVD	R12, R9
@@ -95,7 +109,16 @@ dfl:
 	// synchronous fault either.)
 	MOVD	$·dflAction(SB), R1
 	MOVD	$0, R2
+#ifdef GOOS_darwin
+	SUB	$16, RSP
+	MOVD	R30, (RSP)
+	MOVD	·libcSigaction(SB), R16
+	CALL	(R16)
+	MOVD	(RSP), R30
+	ADD	$16, RSP
+#else
 	MOVD	$8, R3
 	MOVD	$SYS_rt_sigaction, R8
 	SVC
+#endif
 	RET

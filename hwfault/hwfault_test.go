@@ -1,6 +1,7 @@
 package hwfault
 
 import (
+	"os"
 	"runtime/debug"
 	"testing"
 	"unsafe"
@@ -16,12 +17,13 @@ func TestRedirect(t *testing.T) {
 	if err := Install(); err != nil {
 		t.Fatal(err)
 	}
-	m, err := unix.Mmap(-1, 0, 2*pageSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	hostPageSize := os.Getpagesize()
+	m, err := unix.Mmap(-1, 0, 2*hostPageSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unix.Munmap(m)
-	if err := unix.Mprotect(m[pageSize:], unix.PROT_NONE); err != nil {
+	if err := unix.Mprotect(m[hostPageSize:], unix.PROT_NONE); err != nil {
 		t.Fatal(err)
 	}
 	base := uintptr(unsafe.Pointer(&m[0]))
@@ -36,7 +38,7 @@ func TestRedirect(t *testing.T) {
 		if got := probeLoad(base + 8); got != 42 {
 			t.Errorf("x%d: accessible load = %d", reg, got)
 		}
-		bad := base + pageSize + 24
+		bad := base + uintptr(hostPageSize) + 24
 		if got := probeLoad(bad); got != bad {
 			t.Errorf("x%d: fault address = %#x, want %#x", reg, got, bad)
 		}
@@ -49,7 +51,7 @@ func TestChain(t *testing.T) {
 	if err := Install(); err != nil {
 		t.Fatal(err)
 	}
-	m, err := unix.Mmap(-1, 0, pageSize, unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	m, err := unix.Mmap(-1, 0, os.Getpagesize(), unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +72,7 @@ var sink byte
 // together share boundary pages, enough to grow the page's list, and checks
 // that a fault is found in whichever of them covers it.
 func TestSharedPage(t *testing.T) {
-	m, err := unix.Mmap(-1, 0, pageSize, unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+	m, err := unix.Mmap(-1, 0, os.Getpagesize(), unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,10 +46,9 @@ const (
 
 var (
 	// Read by the signal handler.
-	dirTop    uintptr // [1<<topBits]uintptr of leaf addresses
-	oldSegv   uintptr // the SIGSEGV handler replaced, or SIG_DFL/SIG_IGN
-	oldBus    uintptr // the SIGBUS handler replaced
-	dflAction sigaction
+	dirTop  uintptr // [1<<topBits]uintptr of leaf addresses
+	oldSegv uintptr // the SIGSEGV handler replaced, or SIG_DFL/SIG_IGN
+	oldBus  uintptr // the SIGBUS handler replaced
 
 	mu       sync.Mutex
 	records  = map[*Table]struct{}{}
@@ -58,20 +57,6 @@ var (
 	install  sync.Once
 	errSetup error
 )
-
-const (
-	saSiginfo = 0x4
-	saOnstack = 0x08000000
-	saRestart = 0x10000000
-)
-
-// sigaction is the kernel's struct sigaction on arm64.
-type sigaction struct {
-	handler  uintptr
-	flags    uint64
-	restorer uintptr
-	mask     uint64
-}
 
 // faultTramp is the signal handler (see hwfault_arm64.s).
 func faultTramp()
@@ -88,7 +73,7 @@ func Install() error {
 
 func setup() error {
 	m, err := unix.Mmap(-1, 0, 8<<topBits, unix.PROT_READ|unix.PROT_WRITE,
-		unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_NORESERVE)
+		faultMapFlags)
 	if err != nil {
 		return fmt.Errorf("hwfault: directory: %w", err)
 	}
@@ -96,34 +81,7 @@ func setup() error {
 	dir = unsafe.Slice((*uintptr)(unsafe.Pointer(&m[0])), 1<<topBits)
 	mu.Unlock()
 	atomic.StoreUintptr(&dirTop, uintptr(unsafe.Pointer(&m[0])))
-	for _, h := range []struct {
-		sig unix.Signal
-		old *uintptr
-	}{{unix.SIGSEGV, &oldSegv}, {unix.SIGBUS, &oldBus}} {
-		var old sigaction
-		if err := rtSigaction(h.sig, nil, &old); err != nil {
-			return err
-		}
-		act := sigaction{
-			handler: trampAddr(),
-			flags:   saSiginfo | saOnstack | saRestart,
-			mask:    old.mask,
-		}
-		atomic.StoreUintptr(h.old, old.handler)
-		if err := rtSigaction(h.sig, &act, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func rtSigaction(sig unix.Signal, act, old *sigaction) error {
-	_, _, errno := unix.RawSyscall6(unix.SYS_RT_SIGACTION, uintptr(sig),
-		uintptr(unsafe.Pointer(act)), uintptr(unsafe.Pointer(old)), 8, 0, 0)
-	if errno != 0 {
-		return fmt.Errorf("hwfault: rt_sigaction: %w", errno)
-	}
-	return nil
+	return installSignals()
 }
 
 // Table is a registered fault table.
@@ -257,7 +215,7 @@ func leafSlot(p uintptr) (*uintptr, error) {
 	leaf, ok := leaves[ti]
 	if !ok {
 		m, err := unix.Mmap(-1, 0, 8<<leafBits, unix.PROT_READ|unix.PROT_WRITE,
-			unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_NORESERVE)
+			faultMapFlags)
 		if err != nil {
 			return nil, fmt.Errorf("hwfault: directory leaf: %w", err)
 		}

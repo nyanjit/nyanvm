@@ -3,6 +3,7 @@ module github.com/nyanjit/nyanvm
 go 1.27.4
 
 require (
+	github.com/ebitengine/purego v0.12.0-alpha.2
 	github.com/google/go-containerregistry v0.21.7
 	github.com/nyanjit/nyanjit v0.0.0
 	github.com/nyanjit/nyanjit/backend v0.0.0
@@ -14,7 +15,6 @@ require (
 require (
 	github.com/docker/cli v29.5.3+incompatible // indirect
 	github.com/docker/docker-credential-helpers v0.9.3 // indirect
-	github.com/ebitengine/purego v0.12.0-alpha.2 // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/klauspost/compress v1.18.6 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
