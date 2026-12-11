@@ -13,7 +13,7 @@ Open follow-ups, in dated sections. Check items off when done; do not rewrite ch
 ## nyanjit follow-ups (2026-12-11)
 
 - [x] **64-bit compare against 1<<63 fails to encode** (nyanjit fix round in progress). When it lands: check that `TestDiffCompareConstant` translates its sequences as one block again (`Hi-Lo` covers 3 instructions) and rerun the Python checks.
-- [ ] **Keep a loop-carried counter Var in a register**: the region budget's load/subtract/store per iteration is the remaining 3-6% on qsort, fib, memcpy, sieve (no-budget upper bound: qsort 32.7 ms vs 33.9 ms).
+- [x] **Keep a loop-carried counter Var in a register**: nyanjit found the budget Var already in a register in every hot region (fib, qsort, fnv, memcpy, strlen, sieve); see the journal. Follow-ups on our side are under Performance.
 - [x] **Measure nyanjit's `compile.Func.LateBlockSearchDepth` and the 16-byte loop alignment default** when they land; NyanVM keeps `LoopAlignment` 64 for regions until then.
 - [ ] **Region compiles are about half of startup compile time** (edge state transfer), in nyanjit's TODO.
 
@@ -21,3 +21,5 @@ Open follow-ups, in dated sections. Check items off when done; do not rewrite ch
 
 - [ ] **fork + exit + wait is about 2x native** (115-135 us vs 60 us): gVisor's memory manager, with stock gVisor.
 - [ ] **Interpreter pre-decoding**: decoding blocks once into a compact form, as unkernel's emulator does; perhaps 1-2 ms off the busybox script.
+- [ ] **Count the region budget less often**: the remaining cost is a `subs` + `b.eq` per loop header and the register it holds (nyanjit's run, budget off: fib -7%, qsort -2.5%); fib's very short loop pays most. For example count once per N iterations, or only at outermost headers.
+- [ ] **Hold a region's fault state in one cold Var or a memory block**: the three fault Vars (faultPC, faultA, faultWr, set in ~86 cold fault stubs of qsort's 168-block region 0x401e70) outweigh the budget for nyanjit's 20 pinnable registers, which spills the budget there.
