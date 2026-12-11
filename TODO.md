@@ -6,7 +6,7 @@ Open follow-ups, in dated sections. Check items off when done; do not rewrite ch
 
 - [ ] **Verify native execution on Apple Silicon macOS.** The Darwin Sentry patch and NyanVM host adapters cross-build. Run the mapping and fault tests, guest fork and exit, piped stdio, a terminal session, and both execution modes with a linux/arm64 image on macOS.
 
-- [ ] **Enable script-free Go module consumption on Darwin.** Publish a separately versioned Sentry submodule and select it with build-tagged Go glue. Resolve the published nyanjit dependency on the missing `backend/v0.0.0` tag, then verify versioned `go install` from an empty directory.
+- [ ] **Enable script-free Go module consumption on Darwin.** Use upstream Darwin support or a Darwin-capable Sentry module maintained outside the NyanVM repository. Keep the NyanVM integration in this repository. Resolve the published nyanjit dependency on the missing `backend/v0.0.0` tag, then verify versioned `go install` from an empty directory.
 
 ## Real-world images (2026-12-11)
 
