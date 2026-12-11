@@ -2,6 +2,10 @@
 
 Open follow-ups, in dated sections. Check items off when done; do not rewrite checked items.
 
+## Host portability (2026-12-11)
+
+- [ ] **Run natively on Apple Silicon macOS.** The pinned stock Sentry requires Linux host APIs. A native port needs Darwin support in the Sentry, plus a guest mapping strategy for 16 KiB host pages and Darwin fault handling. See the native Darwin feasibility entry in the journal.
+
 ## Real-world images (2026-12-11)
 
 - [ ] **Serve image layers lazily instead of copying the whole image into memory.** `python:3.14-trixie` takes about 2.4 s and 1.3 GB RSS to start, nearly all of it `vm/tar.go` writing 1.2 GB into tmpfs. Options: an overlay with a read-only lower layer served from the cached layer blobs, or gVisor's file server in-process (`runsc/fsgofer`, which stretches the "no runsc" rule: the user's call).
