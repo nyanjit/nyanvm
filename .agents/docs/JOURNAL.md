@@ -184,3 +184,9 @@ Adopted nyanjit main at 7dae1fa (no NyanVM change needed for the first two). `Te
 `compile.Func.LateBlockSearchDepth` (allocating a block entered only from a later block after that predecessor): measured by code size only, 5459 host instructions at depths 0 to 4 and 5452 at 8. Not adopted: too small to justify a knob.
 
 Loop alignment: nyanjit now reads `TargetSpec.LoopAlignment` 0 as its default (16 bytes) and 1 as none. NyanVM sets 64 explicitly, so regions are unchanged, but `NYANVM_LOOPALIGN=0` would silently have meant 16; it now maps to 1 (none), keeping its meaning. nyanjit noted that on the X925 loop headers at 4 mod 8 run fastest, which no 16-byte multiple reaches (memcpy +1-2% at 16 against none).
+
+## 2026-12-11 — nyanjit fixed compares against 1<<63
+
+nyanjit 711c2cd (main 7fa2c9b): the arm64 baseline engine negated a compare immediate to try CMN, and -MinInt64 is MinInt64, so the value form (a cset, or a compare value feeding a branch) emitted an immediate the encoder rejects; the immediate now stays in a register. They audited every immediate negation site on six targets and both pipelines, and an invalid encoder operand is now an internal error rather than "exceeds backend limits".
+
+Checked here: `TestDiffCompareConstant` logs no refused translation under `NYANVM_DEBUG` (its sequences translate as one block again), all tests pass with and without the interpreter, and the Python sweep on `python:3.14-trixie` passes all 21 checks with no refused translation. The narrowing fallback in `compileBlock` stays: it is what keeps a guest running through the next backend bug.

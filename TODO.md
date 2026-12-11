@@ -12,7 +12,7 @@ Open follow-ups, in dated sections. Check items off when done; do not rewrite ch
 
 ## nyanjit follow-ups (2026-12-11)
 
-- [ ] **64-bit compare against 1<<63 fails to encode** (nyanjit fix round in progress). When it lands: check that `TestDiffCompareConstant` translates its sequences as one block again (`Hi-Lo` covers 3 instructions) and rerun the Python checks.
+- [x] **64-bit compare against 1<<63 fails to encode** (nyanjit fix round in progress). When it lands: check that `TestDiffCompareConstant` translates its sequences as one block again (`Hi-Lo` covers 3 instructions) and rerun the Python checks.
 - [ ] **Keep a loop-carried counter Var in a register**: the region budget's load/subtract/store per iteration is the remaining 3-6% on qsort, fib, memcpy, sieve (no-budget upper bound: qsort 32.7 ms vs 33.9 ms).
 - [x] **Measure nyanjit's `compile.Func.LateBlockSearchDepth` and the 16-byte loop alignment default** when they land; NyanVM keeps `LoopAlignment` 64 for regions until then.
 - [ ] **Region compiles are about half of startup compile time** (edge state transfer), in nyanjit's TODO.
