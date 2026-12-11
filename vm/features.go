@@ -22,7 +22,7 @@ const (
 func guestFeatureSet() (cpuid.FeatureSet, error) {
 	fs := cpuid.HostFeatureSet()
 	words := (*[2]uint64)(unsafe.Pointer(&fs))
-	want1, want2 := words[0]&uint64(guestHWCap1), words[1]&uint64(guestHWCap2)
+	want1, want2 := guestCapabilities(words[0]), words[1]&uint64(guestHWCap2)
 	words[0], words[1] = want1, want2
 	if fs.AllowedHWCap1() != want1&fs.AllowedHWCap1() || fs.AllowedHWCap1()&^uint64(guestHWCap1) != 0 ||
 		fs.AllowedHWCap2()&^uint64(guestHWCap2) != 0 || !fs.HasFeature(cpuid.ARM64FeatureFP) {

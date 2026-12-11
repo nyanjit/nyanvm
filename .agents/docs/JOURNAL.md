@@ -238,3 +238,11 @@ The actual published nyanjit manifest at `v0.0.0-20261211102319-7fa2c9b1bc05` re
 ## 2026-12-11 — Sentry source stays outside the NyanVM repository
 
 The user prefers to keep patched Sentry source outside this repository. This supersedes the same-repository submodule and release-branch design in the preceding entry. The local install experiment established that build-tagged Go integration can select a Darwin-capable Sentry distributed as a normal dependency. The Sentry source for that dependency belongs in upstream gVisor or a separately maintained repository.
+
+## 2026-12-11 — Limit the Darwin Sentry fork to affected packages
+
+The Darwin build now compares the stock and patched package files selected by Go for darwin/arm64. It forks packages with different sources and their transitive importers so all references use consistent Go type identities. It also moves upstream internal packages when Go's import visibility would prevent a relocated package from using them. Compatible packages are imported at their upstream paths. The script stages the fork outside the tracked tree and can export it as a standalone Go module with an upstream gVisor dependency.
+
+The first package split kept 50 of 181 gVisor packages upstream. Two patches had unusually broad import reach. NyanVM now determines the Darwin guest HWCAP itself, which lets stock cpuid serve the rest of the graph. Stock hostarch already detects the 16 KiB runtime page size, and the patched page-size validator had no caller on the NyanVM path. Removing those changes raised stock reuse to 98 packages, leaving 83 in the fork, of which 31 have Darwin source changes. The export is about 9.6 MiB against 29 MiB for the complete pinned upstream module.
+
+The Darwin command linked as arm64 Mach-O and its module metadata contains both the reduced fork and the pinned upstream gVisor. The exported fork built independently with its own go.mod. Both Linux suites passed, including the compiled tiers with the interpreter disabled. Native execution on Apple Silicon still needs verification.

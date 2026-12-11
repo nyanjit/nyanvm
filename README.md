@@ -25,7 +25,7 @@ Type "help", "copyright", "credits" or "license" for more information.
 go build ./cmd/nyanvm
 ```
 
-For a native Apple Silicon executable, run `./scripts/build-darwin.sh`. It cross-builds `bin/nyanvm-darwin-arm64` on Linux or macOS with Go and `patch`. The build applies the Darwin host changes to a temporary copy of the pinned Sentry module. See [Darwin build notes](./darwin/README.md).
+For a native Apple Silicon executable, run `./scripts/build-darwin.sh`. It builds `bin/nyanvm-darwin-arm64` on Linux or macOS with Go and `patch`. It prepares a temporary Darwin Sentry fork and imports compatible packages from the pinned upstream gVisor module. See [Darwin build notes](./darwin/README.md).
 
 ## Running
 
