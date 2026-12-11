@@ -1052,6 +1052,9 @@ func (c *Cache) Clone() *Cache {
 // overrides it with 0, 16 or 32.
 func loopAlignment() int {
 	if n, err := strconv.Atoi(os.Getenv("NYANVM_LOOPALIGN")); err == nil {
+		if n == 0 {
+			return 1 // none: nyanjit reads 0 as its default, 16 bytes
+		}
 		return n
 	}
 	return 64

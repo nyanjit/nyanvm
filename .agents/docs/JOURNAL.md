@@ -176,3 +176,11 @@ These were made before the journal existed; recorded here with the alternatives 
 The user set the product name: **NyanVM** in prose, as nyanjit's documents say NyanJIT. `nyanvm` stays for the command, the Go module (`github.com/nyanjit/nyanvm`) and package paths, file and skill names, `NYANVM_*` variables and the guest hostname. `README.md`, `AGENTS.md` (which now states the rule), `TODO.md`, `ARCHITECTURE.md`, the LTM index and the skills were updated; existing journal entries keep their wording (append-only), and Go comments were left as they are.
 
 The user also squashed the history into one commit (4f85e0b), so the commit hashes cited by earlier entries no longer resolve; the entries' content stands.
+
+## 2026-12-11 — nyanjit 7dae1fa: narrowing casts, late blocks, default loop alignment
+
+Adopted nyanjit main at 7dae1fa (no NyanVM change needed for the first two). `TestCodeQuality` went from 5620 to 5459 host instructions (10.70 per guest instruction), mostly from narrowing casts: a `CastUnsigned(x, 32)` feeding a 32-bit compare or arithmetic is now free and casts of constants fold. nyanjit measured fnv 18.2 to 14.7 ms on our earlier tree; not re-measured here while performance work is paused. All tests pass with and without the interpreter.
+
+`compile.Func.LateBlockSearchDepth` (allocating a block entered only from a later block after that predecessor): measured by code size only, 5459 host instructions at depths 0 to 4 and 5452 at 8. Not adopted: too small to justify a knob.
+
+Loop alignment: nyanjit now reads `TargetSpec.LoopAlignment` 0 as its default (16 bytes) and 1 as none. NyanVM sets 64 explicitly, so regions are unchanged, but `NYANVM_LOOPALIGN=0` would silently have meant 16; it now maps to 1 (none), keeping its meaning. nyanjit noted that on the X925 loop headers at 4 mod 8 run fastest, which no 16-byte multiple reaches (memcpy +1-2% at 16 against none).
